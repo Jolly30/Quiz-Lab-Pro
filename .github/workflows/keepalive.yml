@@ -1,0 +1,30 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Runs at 00:00 UTC every 3 days (Mon, Thu, Sun, etc.)
+    - cron: '0 0 */3 * *'
+  # Allows triggering manually from GitHub Actions tab
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase Database
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://wldgsqnavwmslzcazerp.supabase.co' }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_VkzUM_H8CqweR7WE8cCnTg_5EmhAkUr' }}
+        run: |
+          echo "Pinging Supabase REST API to maintain project activity..."
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/modules?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_KEY}")
+          
+          echo "Supabase responded with HTTP status: $HTTP_STATUS"
+          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 400 ]; then
+            echo "✅ Keepalive ping successful. Supabase project activity renewed!"
+          else
+            echo "⚠️ Unexpected status code $HTTP_STATUS (Project might be paused or restoring)"
+          fi
