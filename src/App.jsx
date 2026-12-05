@@ -139,13 +139,13 @@ const t = {
     missingAnswerWarn: "Warning: Missing or incomplete answer",
     discardConfirm: "Cancel and discard unsaved preview changes?",
     noQuestionsInPreview: "No questions parsed. Please try pasting raw text again.",
-    dropzoneTitle: "Upload Document (.docx, .pdf, .txt)",
+    dropzoneTitle: "Upload Document (.doc, .docx, .pdf, .txt)",
     dropzoneSubtitle: "Drag & drop your file here, or click to browse",
     dropzoneActive: "Drop your file here...",
     readingFile: "Reading document...",
     fileExtractedNotice: "Extracted from file:",
     scannedPdfWarn: "Notice: Low text density detected. If this is a scanned PDF, optical character recognition will be applied.",
-    invalidFileType: "Please upload a supported file: .docx, .pdf, or .txt",
+    invalidFileType: "Please upload a supported file: .doc, .docx, .pdf, or .txt",
     fileSizeError: "File exceeds 10MB limit. Please choose a smaller file.",
     pasteOrTypeHint: "Or paste / edit text manually:",
     tabUploadDoc: "Upload Document",
@@ -237,13 +237,13 @@ const t = {
     missingAnswerWarn: "သတိပေးချက် - အဖြေ မပြည့်စုံသေးပါ",
     discardConfirm: "မသိမ်းဆည်းရသေးသော ပြင်ဆင်မှုများကို ပယ်ဖျက်မည်လား?",
     noQuestionsInPreview: "မေးခွန်းများ မတွေ့ရှိပါ။ စာသားကို ပြန်လည်ကူးထည့်ပေးပါ။",
-    dropzoneTitle: "ဖိုင် တင်သွင်းရန် (.docx, .pdf, .txt)",
+    dropzoneTitle: "ဖိုင် တင်သွင်းရန် (.doc, .docx, .pdf, .txt)",
     dropzoneSubtitle: "ဖိုင်ကို ဤနေရာသို့ ဆွဲထည့်ပါ သို့မဟုတ် ရွေးချယ်ရန် နှိပ်ပါ",
     dropzoneActive: "ဖိုင်ကို ဤနေရာတွင် လွှတ်ချပါ...",
     readingFile: "ဖိုင်မှ စာသားများကို ဖတ်ရှုနေပါသည်...",
     fileExtractedNotice: "ဖိုင်မှ ဖတ်ရှုရရှိသော စာသား -",
     scannedPdfWarn: "သတိပေးချက် - စာသားပါဝင်မှုနည်းပါးသော PDF ဖြစ်နေသဖြင့် စာလုံးဖတ်စနစ်ဖြင့် အလိုအလျောက် ခွဲခြမ်းပေးပါမည်။",
-    invalidFileType: "ကျေးဇူးပြု၍ .docx, .pdf သို့မဟုတ် .txt ဖိုင်များကိုသာ အသုံးပြုပေးပါ။",
+    invalidFileType: "ကျေးဇူးပြု၍ .doc, .docx, .pdf သို့မဟုတ် .txt ဖိုင်များကိုသာ အသုံးပြုပေးပါ။",
     fileSizeError: "ဖိုင်ဆိုဒ် 10MB ထက်ကျော်လွန်နေပါသည်။ ပိုမိုသေးငယ်သောဖိုင်ကို ရွေးချယ်ပါ။",
     pasteOrTypeHint: "သို့မဟုတ် စာသားများကို ကိုယ်တိုင် ကူးထည့်ပါ -",
     tabUploadDoc: "စာရွက်စာတမ်း ဖိုင်တင်ရန်",
@@ -675,7 +675,7 @@ export default function App() {
     }
   };
 
-  // Phase 3: Direct File Upload Handler (.docx, .pdf, .txt)
+  // Phase 3: Direct File Upload Handler (.doc, .docx, .pdf, .txt)
   const handleFileUpload = async (file) => {
     if (!file) return;
 
@@ -686,7 +686,7 @@ export default function App() {
     }
 
     const nameLower = (file.name || '').toLowerCase();
-    if (!nameLower.endsWith('.docx') && !nameLower.endsWith('.pdf') && !nameLower.endsWith('.txt')) {
+    if (!nameLower.endsWith('.doc') && !nameLower.endsWith('.docx') && !nameLower.endsWith('.pdf') && !nameLower.endsWith('.txt')) {
       alert(t[lang].invalidFileType);
       return;
     }
@@ -755,7 +755,7 @@ export default function App() {
 
       // IF SCANNED/IMAGE PDF: Render pages to compressed JPEG batches in-browser and send to /api/parse
       // Avoids browser CORS on Google AI upload URLs, Vercel 4.5MB payload limit, and 60s timeouts.
-      if (importMode === 'file' && (uploadedPdfBase64 || uploadedFileObj)) {
+      if (importMode === 'file' && uploadedPdfBase64) {
         const formatBatchQuestions = (newQuestions) => newQuestions
           .map(q => {
             const type = (q.type || 'mcq').toLowerCase();
@@ -2097,7 +2097,7 @@ export default function App() {
                       handleFileUpload(e.target.files[0]);
                     }
                   }} 
-                  accept=".docx,.pdf,.txt" 
+                  accept=".doc,.docx,.pdf,.txt" 
                   className="hidden" 
                 />
 

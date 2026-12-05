@@ -16,7 +16,8 @@
     "pdfjs-dist": "^6.5.438",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
-    "react-lite-youtube-embed": "^3.5.1"
+    "react-lite-youtube-embed": "^3.5.1",
+    "word-extractor": "^1.0.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

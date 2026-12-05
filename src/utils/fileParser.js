@@ -187,6 +187,30 @@ export async function renderPdfPageRange(pdf, startPage, endPage, { scale = 1.5,
 }
 
 /**
+ * Extract text from a legacy Word document (.doc) via server-side parser
+ */
+export async function extractDocText(file) {
+  const arrayBuffer = await file.arrayBuffer();
+  const fileBase64 = arrayBufferToBase64(arrayBuffer);
+
+  const response = await fetch('/api/extract-doc', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileBase64 })
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || 'Failed to parse .doc file.');
+  }
+
+  return {
+    text: (data.text || '').trim(),
+    isScanned: false
+  };
+}
+
+/**
  * Extract plain text (.txt)
  */
 export async function extractPlainText(file) {
@@ -198,12 +222,16 @@ export async function extractPlainText(file) {
 }
 
 /**
- * Unified file extractor supporting .docx, .pdf, .txt
+ * Unified file extractor supporting .doc, .docx, .pdf, .txt
  */
 export async function parseDocumentFile(file) {
   if (!file) throw new Error('No file provided');
 
   const fileName = (file.name || '').toLowerCase();
+
+  if (fileName.endsWith('.doc')) {
+    return await extractDocText(file);
+  }
 
   if (fileName.endsWith('.docx')) {
     return await extractDocxText(file);
@@ -217,5 +245,5 @@ export async function parseDocumentFile(file) {
     return await extractPlainText(file);
   }
 
-  throw new Error('Unsupported file format. Please upload .docx, .pdf, or .txt');
+  throw new Error('Unsupported file format. Please upload .doc, .docx, .pdf, or .txt');
 }
