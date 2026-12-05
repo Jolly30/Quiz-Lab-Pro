@@ -1247,6 +1247,32 @@ export default function App() {
     });
   };
 
+  // Helper to render reading passages with highlighted numbered blanks like (14)
+  const renderPassageText = (text) => {
+    if (!text) return "";
+    const rawStr = typeof text === 'string' ? text : (text?.text || String(text || ''));
+    const parts = rawStr.split(/([（(]\s*\d{1,3}\s*[）)])/g);
+    if (parts.length === 1) return rawStr;
+
+    return parts.map((part, pIdx) => {
+      if (/^[（(]\s*\d{1,3}\s*[）)]$/.test(part)) {
+        return (
+          <span
+            key={pIdx}
+            className={`inline-flex items-center px-2 py-0.5 mx-0.5 rounded-md text-xs font-bold border ${
+              isDark
+                ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                : 'bg-blue-50 text-blue-700 border-blue-200'
+            }`}
+          >
+            {part.trim()}
+          </span>
+        );
+      }
+      return part;
+    });
+  };
+
   // Fisher-Yates Scramble function (Toggles between Scrambled and Original order)
   const handleScrambleCurrentQuiz = () => {
     if (!activeSection || !sections[activeSection]) return;
@@ -1704,12 +1730,36 @@ export default function App() {
             <h2 className={`text-2xl font-black border-b pb-4 tracking-tight uppercase italic ${th.textMain} ${isDark ? 'border-slate-800/60' : 'border-slate-200'}`}>{activeSection}</h2>
             {questions.map((q, idx) => {
               if (q.type === 'header') {
-                questionCounter = 0; 
+                questionCounter = 0;
+                const headerText = q.text || '';
+                const isPassage = headerText.includes('\n') || headerText.length > 80;
+                if (isPassage) {
+                  return (
+                    <div
+                      key={idx}
+                      className={`p-6 md:p-7 rounded-2xl border ${
+                        isDark
+                          ? 'bg-slate-900/70 border-slate-800/80'
+                          : 'bg-slate-50/90 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 mb-3">
+                        <Layout className="text-blue-500 w-4 h-4 shrink-0" />
+                        <span className="text-[11px] font-bold uppercase tracking-widest text-blue-500">
+                          Reading Passage / Instructions
+                        </span>
+                      </div>
+                      <div className={`text-sm md:text-base leading-relaxed whitespace-pre-line font-normal ${th.textMain}`}>
+                        {renderPassageText(headerText)}
+                      </div>
+                    </div>
+                  );
+                }
                 return (
                   <div key={idx} className="pt-8 pb-2 pl-4">
                     <div className="flex items-center gap-3">
                        <Layout className="text-blue-500 w-5 h-5" />
-                       <h3 className={`text-xl font-black tracking-tight uppercase italic ${th.textMain}`}>{q.text}</h3>
+                       <h3 className={`text-xl font-black tracking-tight uppercase italic ${th.textMain}`}>{headerText}</h3>
                     </div>
                   </div>
                 );

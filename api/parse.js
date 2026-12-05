@@ -142,11 +142,12 @@ CRITICAL PARSING RULES:
 [Format 2 - Missing Number]: "Answer: False \\n A circuit breaker... Answer: True" -> Recognize the text after the first "Answer:" as a completely new question. Automatically assign it the next logical number (e.g., 14) and create a separate JSON object.
 7. PRESERVE UNDERLINES & VOCABULARY CONTEXT:
    - When questions contain <u>...</u> tags (e.g. from Word or vocabulary tests), YOU MUST PRESERVE the <u>...</u> tags inside the "question" string!
-   - When reading PDF/image scans, if ANY word, kanji, phrase, or sentence has a visual underline drawn underneath it, YOU MUST wrap that exact underlined segment in <u>...</u> inside the "question" string (e.g., "いま <u>店の</u> まえにいます。").
+   - When reading PDF/image scans, look carefully for any horizontal underline drawn beneath text (whether under a single kanji/word like "いま <u>店の</u> まえにいます。" OR under an entire sentence like JLPT もんだい4: "<u>けさ、はやしさんに あいました。</u>"). YOU MUST wrap that exact underlined segment in <u>...</u> inside the "question" string.
    - Example: {"type": "mcq", "q_num": 1, "question": "I <u>like</u> you.", "options": ["fancy", "hate", "ignore"], "correctAnswerIndex": 0}
    - NEVER strip or remove <u> and </u> tags.
 8. READING PASSAGES & AUDIO/PICTURE-ONLY QUESTIONS (VISION / PDF):
    - When questions reference a shared reading passage, boxed text, cloze essay, or information table/flyer, output the passage/table text as a {"type": "header", "q_num": ..., "text": "..."} object right before the MCQ questions that belong to it.
+   - IMPORTANT FOR CLOZE PASSAGES SPLIT ACROSS PAGES (e.g. JLPT もんだい3): If a page ONLY shows a reading passage with numbered blanks like (14), (15), (16), (17) and the 4 answer choices are NOT printed on this page, output ONLY the passage as {"type": "header", ...} and DO NOT invent MCQs with placeholder options like ["1", "2", "3", "4"]. Conversely, if a page ONLY shows numbered items with 4 choices (e.g. [14] 1 も 2 は 3 の 4 と) without a full sentence, output each as an "mcq" with "question": "(14)" (matching its number) and its real "options".
    - For sentence-ordering questions with blanks and a star (e.g., "＿ ＿ ★ ＿"), preserve the blanks and ★ symbol inside the "question" string.
    - SKIP audio-only or picture-only listening questions (such as JLPT ちょうかい / Listening sections where questions/choices require an audio track or illustrations without printed text). Return [] if the pages only contain audio/picture-only listening items.
 9. CONSISTENT ANSWER DEFAULT (NO GUESSING):
@@ -240,7 +241,7 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
     const requestParts = [];
     if (hasPageImages) {
       requestParts.push({
-        text: systemPrompt + "\n\nPlease extract and parse EVERY section header and EVERY question visible in the attached document page image(s) in exact top-to-bottom order into the specified JSON format. Do NOT skip any page, section, or question. If no questions appear on these pages (e.g., cover page or blank page), return []."
+        text: systemPrompt + "\n\nPlease extract and parse EVERY section header and EVERY question visible in the attached document page image(s) in exact top-to-bottom order into the specified JSON format. Do NOT skip any page, section, or question. Preserve all visual underlines (even full-sentence underlines) using <u>...</u> tags. If no questions appear on these pages (e.g., cover page or blank page), return []."
       });
       for (const imgBase64 of pageImages) {
         if (typeof imgBase64 === 'string' && imgBase64.length > 0) {
