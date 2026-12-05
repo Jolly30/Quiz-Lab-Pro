@@ -240,7 +240,7 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
     const requestParts = [];
     if (hasPageImages) {
       requestParts.push({
-        text: systemPrompt + "\n\nPlease extract and parse all questions visible in the attached document page images into the specified JSON format. If no questions appear on these pages (e.g., cover page or blank page), return []."
+        text: systemPrompt + "\n\nPlease extract and parse EVERY section header and EVERY question visible in the attached document page image(s) in exact top-to-bottom order into the specified JSON format. Do NOT skip any page, section, or question. If no questions appear on these pages (e.g., cover page or blank page), return []."
       });
       for (const imgBase64 of pageImages) {
         if (typeof imgBase64 === 'string' && imgBase64.length > 0) {

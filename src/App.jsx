@@ -839,7 +839,7 @@ export default function App() {
 
             const { pdf, numPages } = await openPdfForRendering(uploadedFileObj);
             pdfDoc = pdf;
-            const PAGES_PER_BATCH = 2;
+            const PAGES_PER_BATCH = 1;
 
             for (let startPage = 1; startPage <= numPages; startPage += PAGES_PER_BATCH) {
               if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
