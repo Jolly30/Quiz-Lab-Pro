@@ -751,7 +751,6 @@ export default function App() {
                 const directUploadRes = await fetch(uploadUrl, {
                   method: 'POST',
                   headers: {
-                    'Content-Length': String(uploadedFileObj.size),
                     'X-Goog-Upload-Offset': '0',
                     'X-Goog-Upload-Command': 'upload, finalize'
                   },
