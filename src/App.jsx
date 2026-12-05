@@ -348,7 +348,41 @@ export default function App() {
   const [userCustomKey, setUserCustomKey] = useState('');
   const [showSettings, setShowSettings] = useState(false); 
   const [isScrambled, setIsScrambled] = useState(false);
-  const originalSectionsRef = useRef({}); 
+  const originalSectionsRef = useRef({});
+  const [googleFormModal, setGoogleFormModal] = useState(null);
+
+  const handleExportGoogleForm = async (quizTitle, rawQuestions) => {
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) return;
+    setGoogleFormModal({ status: 'loading', title: quizTitle || 'Quiz Lab Pro Export', copyUrl: null, error: null });
+
+    try {
+      const response = await fetch('/api/export-form', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ title: quizTitle || 'Quiz Lab Pro Export', questions: rawQuestions })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.copyUrl) {
+        throw new Error(data.error || `Export failed (HTTP ${response.status}).`);
+      }
+
+      setGoogleFormModal({
+        status: 'ready',
+        title: quizTitle || 'Quiz Lab Pro Export',
+        copyUrl: data.copyUrl,
+        expiresAt: data.expiresAt,
+        error: null
+      });
+    } catch (err) {
+      setGoogleFormModal({
+        status: 'error',
+        title: quizTitle || 'Quiz Lab Pro Export',
+        copyUrl: null,
+        error: err.message || 'Failed to generate Google Form.'
+      });
+    }
+  };
 
   const questions = activeSection ? (sections[activeSection] || []) : [];
   const unsubscribeRef = useRef(null);
@@ -1458,6 +1492,15 @@ export default function App() {
                 <span className="hidden sm:inline">
                   {isScrambled ? (lang === 'en' ? 'Unscramble' : 'မူလအစဉ်') : (lang === 'en' ? 'Scramble' : 'ရောမွှေမည်')}
                 </span>
+              </button>
+
+              <button
+                onClick={() => handleExportGoogleForm(activeSection, questions)}
+                title="Export to Google Form"
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border transition-all text-xs font-bold ${isDark ? 'bg-purple-500/10 border-purple-500/30 text-purple-300 hover:bg-purple-500/20' : 'bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100'}`}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Google Form</span>
               </button>
 
               <div className={`mr-2 flex items-center gap-3 px-3 py-1.5 rounded-full ${isDark ? 'bg-green-500/10 border border-green-500/20' : 'bg-green-50 border border-green-200'}`}>
@@ -2734,7 +2777,17 @@ export default function App() {
                   <span>{t[lang].addQuestion}</span>
                 </button>
 
-                {/* 3. Save Module Button */}
+                {/* 3. Export to Google Form Button */}
+                <button
+                  type="button"
+                  onClick={() => handleExportGoogleForm(previewModuleName || 'Quiz Lab Pro Export', previewQuestions)}
+                  className={`h-9 px-4 rounded-xl border font-bold uppercase tracking-wider text-xs flex items-center justify-center gap-1.5 transition-all ${isDark ? 'bg-purple-500/15 border-purple-500/40 text-purple-300 hover:bg-purple-500/25' : 'bg-purple-50 border-purple-300 text-purple-700 hover:bg-purple-100'}`}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Google Form</span>
+                </button>
+
+                {/* 4. Save Module Button */}
                 <button
                   type="button"
                   onClick={handleSavePreview}
@@ -2744,6 +2797,84 @@ export default function App() {
                   <span>{t[lang].saveAndPublish}</span>
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* GOOGLE FORM EXPORT MODAL */}
+        {googleFormModal && (
+          <div className={`fixed inset-0 z-[2100] backdrop-blur-sm flex items-center justify-center p-6 pointer-events-auto ${th.modalOverlay}`}>
+            <div className={`border p-8 rounded-3xl max-w-md w-full text-center shadow-2xl animate-in zoom-in duration-200 ${th.card}`}>
+              {googleFormModal.status === 'loading' && (
+                <>
+                  <Loader2 className="w-10 h-10 text-purple-500 mx-auto mb-4 animate-spin" />
+                  <h3 className={`text-xl font-bold mb-2 ${th.textMain}`}>Creating Google Form...</h3>
+                  <p className={`text-sm ${th.textMuted}`}>Mapping questions and answer keys for "{googleFormModal.title}"</p>
+                </>
+              )}
+
+              {googleFormModal.status === 'ready' && (
+                <>
+                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-4" />
+                  <h3 className={`text-xl font-bold mb-2 ${th.textMain}`}>Google Form Ready</h3>
+                  <p className={`text-sm mb-6 leading-relaxed ${th.textMuted}`}>
+                    Save a copy to your Google Drive.
+                    <br />
+                    <span className="text-xs text-amber-500 font-semibold">
+                      One-time link • Auto-deletes in 24h
+                    </span>
+                  </p>
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => setGoogleFormModal(null)}
+                      className={`flex-1 py-3 border rounded-xl font-bold uppercase text-xs transition-colors ${isDark ? 'border-slate-700 hover:bg-slate-800/60 text-slate-300' : 'border-slate-300 hover:bg-slate-100 text-slate-700'}`}
+                    >
+                      Close
+                    </button>
+                    <button
+                      onClick={() => {
+                        const url = googleFormModal.copyUrl;
+                        setGoogleFormModal({ ...googleFormModal, status: 'used', copyUrl: null });
+                        if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="flex-1 py-3 bg-purple-600 hover:bg-purple-500 rounded-xl font-bold uppercase text-xs text-white flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open & Copy</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {googleFormModal.status === 'used' && (
+                <>
+                  <CheckCircle2 className="w-10 h-10 text-purple-500 mx-auto mb-4" />
+                  <h3 className={`text-xl font-bold mb-2 ${th.textMain}`}>Link Opened</h3>
+                  <p className={`text-sm mb-6 leading-relaxed ${th.textMuted}`}>
+                    One-time link cleared. Click <strong className={th.textMain}>Make a copy</strong> in the new tab (expires in 24h).
+                  </p>
+                  <button
+                    onClick={() => setGoogleFormModal(null)}
+                    className="w-full py-3 bg-purple-600 hover:bg-purple-500 rounded-xl font-bold uppercase text-xs text-white transition-colors"
+                  >
+                    Done
+                  </button>
+                </>
+              )}
+
+              {googleFormModal.status === 'error' && (
+                <>
+                  <AlertTriangle className="w-10 h-10 text-red-500 mx-auto mb-4" />
+                  <h3 className={`text-xl font-bold mb-2 ${th.textMain}`}>Export Failed</h3>
+                  <p className={`text-sm mb-6 leading-relaxed ${th.textMuted}`}>{googleFormModal.error}</p>
+                  <button
+                    onClick={() => setGoogleFormModal(null)}
+                    className={`w-full py-3 border rounded-xl font-bold uppercase text-xs transition-colors ${isDark ? 'border-slate-700 hover:bg-slate-800/60 text-slate-300' : 'border-slate-300 hover:bg-slate-100 text-slate-700'}`}
+                  >
+                    Close
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
