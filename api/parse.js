@@ -270,7 +270,12 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
       if (response.status === 429) {
         return res.status(429).json({ error: 'AI service is busy. Please wait a minute and try again.' });
       }
-      return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again.' });
+      let upstreamDetail = '';
+      try {
+        const errBody = await response.json();
+        upstreamDetail = errBody?.error?.message ? `: ${errBody.error.message}` : '';
+      } catch { /* ignore non-JSON error body */ }
+      return res.status(503).json({ error: `AI service error (HTTP ${response.status})${upstreamDetail}` });
     }
 
     const data = await response.json();

@@ -725,6 +725,7 @@ export default function App() {
         setProgress(20);
 
         let fileUri = null;
+        let uploadError = null;
 
         // If file object is available, upload directly to Google AI File API via resumable URL
         // This avoids Vercel 4.5MB request body limit!
@@ -761,12 +762,31 @@ export default function App() {
                 if (directUploadRes.ok) {
                   const uploadData = await directUploadRes.json();
                   fileUri = uploadData.file?.uri || null;
+                  if (!fileUri) uploadError = 'Google AI file upload did not return a file URI.';
+                } else {
+                  uploadError = `Direct file upload failed (HTTP ${directUploadRes.status}).`;
                 }
+              } else {
+                uploadError = 'Upload URL was not returned by the server.';
               }
+            } else {
+              let initErr = `HTTP ${initRes.status}`;
+              try {
+                const errJson = await initRes.json();
+                if (errJson.error) initErr = errJson.error;
+              } catch { /* ignore non-JSON error body */ }
+              uploadError = `Upload init failed: ${initErr}`;
             }
           } catch (uploadErr) {
-            console.warn('Direct Google AI file upload failed, falling back to base64 payload:', uploadErr);
+            if (uploadErr.name === 'AbortError') throw uploadErr;
+            uploadError = uploadErr.message || 'Direct file upload failed.';
+            console.warn('Direct Google AI file upload failed:', uploadErr);
           }
+        }
+
+        // Prevent falling back to base64 for large PDFs (> 3 MB raw -> > 4 MB base64, which hits Vercel's 4.5 MB limit)
+        if (!fileUri && uploadedFileObj && uploadedFileObj.size > 3 * 1024 * 1024) {
+          throw new Error(uploadError || 'File is too large for fallback upload (> 3 MB). Please try a smaller or split PDF.');
         }
 
         setStatusMsg(lang === 'en' ? 'AI Vision reading document pages...' : 'AI စာလုံးဖတ်စနစ်ဖြင့် စာရွက်စာတမ်းကို ခွဲခြမ်းနေပါသည်...');
@@ -784,11 +804,16 @@ export default function App() {
         });
 
         if (!response.ok) {
-          let errorMessage = "Server error.";
+          let errorMessage = `Server error (HTTP ${response.status}).`;
+          if (response.status === 413) {
+            errorMessage = 'Document payload too large (HTTP 413). Please split the PDF into smaller parts.';
+          } else if (response.status === 504) {
+            errorMessage = 'AI processing timed out (HTTP 504). Large PDFs may need to be split into smaller parts.';
+          }
           try {
             const errJson = await response.json();
             errorMessage = errJson.error || errorMessage;
-          } catch(e) {}
+          } catch { /* ignore non-JSON error body */ }
           throw new Error(errorMessage);
         }
 
@@ -854,13 +879,14 @@ export default function App() {
               break; 
             }
 
-            let errorMessage = "Server error.";
+            let errorMessage = `Server error (HTTP ${response.status}).`;
             try {
               const errorData = await response.json();
-              errorMessage = (errorData.error || "").toLowerCase();
+              errorMessage = errorData.error || errorMessage;
             } catch (err) { console.warn('Error response parse failed:', err.message); }
 
-            if (errorMessage.includes('demand') || errorMessage.includes('busy') || response.status === 503) {
+            const errLower = errorMessage.toLowerCase();
+            if (errLower.includes('demand') || errLower.includes('busy') || response.status === 503) {
               attempt++;
               if (attempt >= maxAttempts) throw new Error("High Demand");
               
@@ -934,7 +960,8 @@ export default function App() {
           setShowSettings(true); 
         }
       } else {
-        alert(t[lang].errorGeneric);
+        const detail = error.message ? `\n\nDetails: ${error.message}` : '';
+        alert(`${t[lang].errorGeneric}${detail}`);
       }
     }
   };
