@@ -141,6 +141,52 @@ export async function extractPdfText(file) {
 }
 
 /**
+ * Open a PDF file for page-by-page canvas rendering.
+ */
+export async function openPdfForRendering(file) {
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    useSystemFonts: true
+  });
+  const pdf = await loadingTask.promise;
+  return { pdf, numPages: pdf.numPages };
+}
+
+/**
+ * Render a range of PDF pages (1-indexed, inclusive) to base64 JPEG strings.
+ */
+export async function renderPdfPageRange(pdf, startPage, endPage, { scale = 1.5, quality = 0.82, maxDimension = 1800 } = {}) {
+  const images = [];
+  for (let pageNum = startPage; pageNum <= endPage; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const baseViewport = page.getViewport({ scale: 1 });
+    const clampedScale = Math.min(scale, maxDimension / Math.max(baseViewport.width, baseViewport.height, 1));
+    const viewport = page.getViewport({ scale: clampedScale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const ctx = canvas.getContext('2d');
+
+    // White background for transparent PDFs before JPEG export
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    images.push(dataUrl.replace(/^data:image\/jpeg;base64,/, ''));
+
+    canvas.width = 0;
+    canvas.height = 0;
+    if (typeof page.cleanup === 'function') page.cleanup();
+  }
+  return images;
+}
+
+/**
  * Extract plain text (.txt)
  */
 export async function extractPlainText(file) {

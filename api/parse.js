@@ -5,7 +5,7 @@ export const maxDuration = 60; // Vercel Node.js timeout allowance
 // --- Simple in-memory rate limiter (per-deployment, per-IP) ---
 const rateLimitMap = new Map();
 const RATE_LIMIT_WINDOW_MS = 60000; // 1 minute
-const RATE_LIMIT_MAX = 5;           // 5 requests per minute per IP
+const RATE_LIMIT_MAX = 25;          // 25 requests per minute per IP (supports multi-page PDF batches)
 
 function checkRateLimit(ip) {
   const now = Date.now();
@@ -52,7 +52,8 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { rawInput, pdfBase64, fileUri, userCustomKey, uid, sessionToken } = req.body;
+    const { rawInput, pdfBase64, fileUri, pageImages, userCustomKey, uid, sessionToken } = req.body;
+    const hasPageImages = Array.isArray(pageImages) && pageImages.length > 0;
     const token = req.headers['x-session-token'] || sessionToken;
 
     // Resolve API key: Supabase user key → client custom key → server env
@@ -104,7 +105,7 @@ export default async function handler(req, res) {
     }
 
     // --- Input validation & sanitization ---
-    if (!fileUri && !pdfBase64 && (!rawInput || typeof rawInput !== 'string')) {
+    if (!fileUri && !pdfBase64 && !hasPageImages && (!rawInput || typeof rawInput !== 'string')) {
       return res.status(400).json({ error: 'Invalid input: raw text or document is required.' });
     }
 
@@ -118,7 +119,7 @@ export default async function handler(req, res) {
         .slice(0, 100000);              // cap at 100k chars
     }
 
-    if (!fileUri && !pdfBase64 && sanitizedInput.length === 0) {
+    if (!fileUri && !pdfBase64 && !hasPageImages && sanitizedInput.length === 0) {
       return res.status(400).json({ error: 'Input text is empty after sanitization.' });
     }
 
@@ -141,8 +142,22 @@ CRITICAL PARSING RULES:
 [Format 2 - Missing Number]: "Answer: False \\n A circuit breaker... Answer: True" -> Recognize the text after the first "Answer:" as a completely new question. Automatically assign it the next logical number (e.g., 14) and create a separate JSON object.
 7. PRESERVE UNDERLINES & VOCABULARY CONTEXT:
    - When questions contain <u>...</u> tags (e.g. from Word or vocabulary tests), YOU MUST PRESERVE the <u>...</u> tags inside the "question" string!
+   - When reading PDF/image scans, if ANY word, kanji, phrase, or sentence has a visual underline drawn underneath it, YOU MUST wrap that exact underlined segment in <u>...</u> inside the "question" string (e.g., "いま <u>店の</u> まえにいます。").
    - Example: {"type": "mcq", "q_num": 1, "question": "I <u>like</u> you.", "options": ["fancy", "hate", "ignore"], "correctAnswerIndex": 0}
    - NEVER strip or remove <u> and </u> tags.
+8. READING PASSAGES & AUDIO/PICTURE-ONLY QUESTIONS (VISION / PDF):
+   - When questions reference a shared reading passage, boxed text, cloze essay, or information table/flyer, output the passage/table text as a {"type": "header", "q_num": ..., "text": "..."} object right before the MCQ questions that belong to it.
+   - For sentence-ordering questions with blanks and a star (e.g., "＿ ＿ ★ ＿"), preserve the blanks and ★ symbol inside the "question" string.
+   - SKIP audio-only or picture-only listening questions (such as JLPT ちょうかい / Listening sections where questions/choices require an audio track or illustrations without printed text). Return [] if the pages only contain audio/picture-only listening items.
+9. CONSISTENT ANSWER DEFAULT (NO GUESSING):
+   - If an explicit answer key or marked answer is present in the document, set "correctAnswerIndex" / "answerText" strictly from that key.
+   - If NO answer key is provided (e.g., a blank exam paper), DO NOT guess or solve the answers: consistently set "correctAnswerIndex": 0 for MCQs and "answerText": "" for FIBs.
+10. SEPARATE SECTION INSTRUCTIONS FROM QUESTIONS:
+   - Exam section titles and instructions (e.g., "言語知識", "もんだい1 ______ の ことばは... 1・2・3・4 から いちばん いいものを...") MUST be output as {"type": "header", "q_num": ..., "text": "..."} and NEVER merged into a question's "question" or "options".
+   - Each numbered/boxed item (e.g., [1], [2], 1., 2.) starts a separate "mcq" with ONLY its sentence in "question" and ONLY its choices (1, 2, 3, 4) in "options".
+   - Example:
+     {"type": "header", "q_num": 0, "text": "もんだい1 ______ の ことばは ひらがなで どう かきますか。1・2・3・4 から いちばん いいものを ひとつ えらんで ください。"}
+     {"type": "mcq", "q_num": 1, "question": "いま <u>店の</u> まえにいます。", "options": ["いえ", "えき", "みせ", "へや"], "correctAnswerIndex": 0}
 
 CRITICAL EXAMPLES:
 
@@ -223,7 +238,21 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
 `;
 
     const requestParts = [];
-    if (fileUri) {
+    if (hasPageImages) {
+      requestParts.push({
+        text: systemPrompt + "\n\nPlease extract and parse all questions visible in the attached document page images into the specified JSON format. If no questions appear on these pages (e.g., cover page or blank page), return []."
+      });
+      for (const imgBase64 of pageImages) {
+        if (typeof imgBase64 === 'string' && imgBase64.length > 0) {
+          requestParts.push({
+            inlineData: {
+              mimeType: 'image/jpeg',
+              data: imgBase64
+            }
+          });
+        }
+      }
+    } else if (fileUri) {
       requestParts.push({
         text: systemPrompt + "\n\nPlease extract and parse all questions directly from the attached document into the specified JSON format."
       });
@@ -249,8 +278,11 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
       });
     }
 
+    const isVisionRequest = Boolean(hasPageImages || fileUri || pdfBase64);
+    const modelName = isVisionRequest ? 'gemini-2.5-flash' : 'gemini-2.5-flash-lite';
+
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -260,7 +292,8 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
           }],
           generationConfig: {
             responseMimeType: "application/json",
-            temperature: 0.1
+            temperature: 0.1,
+            maxOutputTokens: 16384
           }
         })
       }
@@ -290,8 +323,21 @@ Return ONLY a raw, valid JSON array. Do not wrap in \`\`\`json blockticks. No ma
         return res.status(500).json({ error: 'AI returned empty response. Please try again.' });
       }
 
-      const cleanJsonString = rawAiText.replace(/```json/g, "").replace(/```/g, "").trim();
-      const parsedContent = JSON.parse(cleanJsonString);
+      const cleanJsonString = rawAiText.replace(/```json/gi, "").replace(/```/g, "").trim();
+      let parsedContent;
+      try {
+        parsedContent = JSON.parse(cleanJsonString);
+      } catch (directErr) {
+        // Fallback: extract outermost JSON array if Gemini included leading/trailing text
+        const startIdx = cleanJsonString.indexOf('[');
+        const endIdx = cleanJsonString.lastIndexOf(']');
+        if (startIdx !== -1 && endIdx > startIdx) {
+          parsedContent = JSON.parse(cleanJsonString.slice(startIdx, endIdx + 1));
+        } else {
+          console.error('AI JSON parse error:', directErr.message, 'Snippet:', cleanJsonString.slice(0, 300));
+          throw directErr;
+        }
+      }
 
       return res.status(200).json(parsedContent);
 

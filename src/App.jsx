@@ -42,7 +42,7 @@ import {
 } from 'lucide-react';
 import LiteYouTubeEmbed from 'react-lite-youtube-embed';
 import 'react-lite-youtube-embed/dist/LiteYouTubeEmbed.css';
-import { parseDocumentFile } from './utils/fileParser';
+import { parseDocumentFile, openPdfForRendering, renderPdfPageRange } from './utils/fileParser';
 
 // --- SESSION & API PROXY HELPERS ---
 const SMARTLINK_URL = 'https://asiafilm.org/4/5c85bc5c109e3e2b1066cd761bb45fa1';
@@ -719,117 +719,144 @@ export default function App() {
       
       const folderToSave = selectedFolderForImport.trim();
 
-      // IF SCANNED/IMAGE PDF: Send via Google AI File API or direct base64
+      // IF SCANNED/IMAGE PDF: Render pages to compressed JPEG batches in-browser and send to /api/parse
+      // Avoids browser CORS on Google AI upload URLs, Vercel 4.5MB payload limit, and 60s timeouts.
       if (importMode === 'file' && (uploadedPdfBase64 || uploadedFileObj)) {
-        setStatusMsg(lang === 'en' ? 'Preparing document for AI scan...' : 'စာရွက်စာတမ်းကို AI စာလုံးဖတ်စနစ်အတွက် ပြင်ဆင်နေပါသည်...');
-        setProgress(20);
+        const formatBatchQuestions = (newQuestions) => newQuestions
+          .map(q => {
+            const type = (q.type || 'mcq').toLowerCase();
+            return {
+              ...q,
+              type,
+              question: (q.question || '').trim(),
+              text: (q.text || '').trim(),
+              options: Array.isArray(q.options) ? q.options : [],
+              correctAnswerIndex: q.correctAnswerIndex ?? 0,
+              answerText: q.answerText || "",
+              colA: q.colA || [],
+              colB: q.colB || [],
+              correctMatches: q.correctMatches || {}
+            };
+          })
+          .filter(q => {
+            if (q.type === 'header') return q.text.length > 0;
+            if (q.type === 'matching') return q.colA.length > 0 && q.colB.length > 0;
+            if (q.type === 'mcq') return q.question.length > 0 && q.options.length > 0;
+            return q.question.length > 0;
+          });
 
-        let fileUri = null;
-        let uploadError = null;
+        const parseWithRetry = async (apiBody, statusLabel) => {
+          let attempt = 0;
+          const maxAttempts = 3;
+          while (attempt < maxAttempts) {
+            if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            setStatusMsg(attempt > 0 ? `${statusLabel} (Retry ${attempt})` : statusLabel);
 
-        // If file object is available, upload directly to Google AI File API via resumable URL
-        // This avoids Vercel 4.5MB request body limit!
-        if (uploadedFileObj) {
-          try {
-            setStatusMsg(lang === 'en' ? 'Uploading document to AI vision...' : 'စာရွက်စာတမ်းကို AI စနစ်သို့ တင်ပို့နေပါသည်...');
-            setProgress(35);
-
-            const urlBody = user
-              ? { uid: user.id || user.uid, sessionToken: getToken(), fileSize: uploadedFileObj.size, mimeType: 'application/pdf', displayName: uploadedFileName }
-              : { userCustomKey, fileSize: uploadedFileObj.size, mimeType: 'application/pdf', displayName: uploadedFileName };
-
-            const initRes = await fetch('/api/upload-url', {
+            const response = await fetch('/api/parse', {
               method: 'POST',
               headers: apiHeaders(),
-              body: JSON.stringify(urlBody),
+              body: JSON.stringify(apiBody),
               signal: signal
             });
 
-            if (initRes.ok) {
-              const { uploadUrl } = await initRes.json();
-              if (uploadUrl) {
-                const directUploadRes = await fetch(uploadUrl, {
-                  method: 'POST',
-                  headers: {
-                    'X-Goog-Upload-Offset': '0',
-                    'X-Goog-Upload-Command': 'upload, finalize'
-                  },
-                  body: uploadedFileObj,
-                  signal: signal
-                });
-
-                if (directUploadRes.ok) {
-                  const uploadData = await directUploadRes.json();
-                  fileUri = uploadData.file?.uri || null;
-                  if (!fileUri) uploadError = 'Google AI file upload did not return a file URI.';
-                } else {
-                  uploadError = `Direct file upload failed (HTTP ${directUploadRes.status}).`;
-                }
-              } else {
-                uploadError = 'Upload URL was not returned by the server.';
-              }
-            } else {
-              let initErr = `HTTP ${initRes.status}`;
-              try {
-                const errJson = await initRes.json();
-                if (errJson.error) initErr = errJson.error;
-              } catch { /* ignore non-JSON error body */ }
-              uploadError = `Upload init failed: ${initErr}`;
+            if (response.ok) {
+              return await response.json();
             }
-          } catch (uploadErr) {
-            if (uploadErr.name === 'AbortError') throw uploadErr;
-            uploadError = uploadErr.message || 'Direct file upload failed.';
-            console.warn('Direct Google AI file upload failed:', uploadErr);
+
+            let errorMessage = `Server error (HTTP ${response.status}).`;
+            if (response.status === 413) {
+              errorMessage = 'Document payload too large (HTTP 413).';
+            } else if (response.status === 504) {
+              errorMessage = 'AI processing timed out (HTTP 504).';
+            }
+            try {
+              const errJson = await response.json();
+              errorMessage = errJson.error || errorMessage;
+            } catch { /* ignore non-JSON error body */ }
+
+            const errLower = errorMessage.toLowerCase();
+            if (errLower.includes('demand') || errLower.includes('busy') || response.status === 429 || response.status === 503) {
+              attempt++;
+              if (attempt >= maxAttempts) throw new Error(errorMessage);
+              setStatusMsg(lang === 'en' ? 'Server busy. Waiting 15s...' : 'ဆာဗာ အလုပ်များနေပါသည်။ ၁၅ စက္ကန့် စောင့်ပါ...');
+              await new Promise(resolve => {
+                const timeout = setTimeout(resolve, 15000);
+                signal.addEventListener('abort', () => { clearTimeout(timeout); resolve(); });
+              });
+            } else if (errLower.includes('invalid json') || errLower.includes('empty response')) {
+              attempt++;
+              if (attempt >= maxAttempts) throw new Error(errorMessage);
+              await new Promise(resolve => {
+                const timeout = setTimeout(resolve, 2000);
+                signal.addEventListener('abort', () => { clearTimeout(timeout); resolve(); });
+              });
+            } else {
+              throw new Error(errorMessage);
+            }
           }
-        }
+        };
 
-        // Prevent falling back to base64 for large PDFs (> 3 MB raw -> > 4 MB base64, which hits Vercel's 4.5 MB limit)
-        if (!fileUri && uploadedFileObj && uploadedFileObj.size > 3 * 1024 * 1024) {
-          throw new Error(uploadError || 'File is too large for fallback upload (> 3 MB). Please try a smaller or split PDF.');
-        }
-
-        setStatusMsg(lang === 'en' ? 'AI Vision reading document pages...' : 'AI စာလုံးဖတ်စနစ်ဖြင့် စာရွက်စာတမ်းကို ခွဲခြမ်းနေပါသည်...');
-        setProgress(60);
-
-        const apiBody = user
-          ? { fileUri, pdfBase64: fileUri ? null : uploadedPdfBase64, uid: user.id || user.uid, sessionToken: getToken() }
-          : { fileUri, pdfBase64: fileUri ? null : uploadedPdfBase64, userCustomKey };
-
-        const response = await fetch('/api/parse', {
-          method: 'POST',
-          headers: apiHeaders(),
-          body: JSON.stringify(apiBody),
-          signal: signal
-        });
-
-        if (!response.ok) {
-          let errorMessage = `Server error (HTTP ${response.status}).`;
-          if (response.status === 413) {
-            errorMessage = 'Document payload too large (HTTP 413). Please split the PDF into smaller parts.';
-          } else if (response.status === 504) {
-            errorMessage = 'AI processing timed out (HTTP 504). Large PDFs may need to be split into smaller parts.';
-          }
+        let renderedSuccessfully = false;
+        if (uploadedFileObj) {
+          let pdfDoc = null;
           try {
-            const errJson = await response.json();
-            errorMessage = errJson.error || errorMessage;
-          } catch { /* ignore non-JSON error body */ }
-          throw new Error(errorMessage);
+            setStatusMsg(lang === 'en' ? 'Preparing document pages for AI vision...' : 'စာရွက်စာတမ်း စာမျက်နှာများကို ပြင်ဆင်နေပါသည်...');
+            setProgress(10);
+
+            const { pdf, numPages } = await openPdfForRendering(uploadedFileObj);
+            pdfDoc = pdf;
+            const PAGES_PER_BATCH = 2;
+
+            for (let startPage = 1; startPage <= numPages; startPage += PAGES_PER_BATCH) {
+              if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+              const endPage = Math.min(startPage + PAGES_PER_BATCH - 1, numPages);
+
+              setStatusMsg(
+                lang === 'en'
+                  ? `Rendering pages ${startPage}–${endPage} of ${numPages}...`
+                  : `စာမျက်နှာ ${startPage}–${endPage} / ${numPages} ကို ပြင်ဆင်နေပါသည်...`
+              );
+              const pageImages = await renderPdfPageRange(pdf, startPage, endPage);
+
+              const scanLabel = lang === 'en'
+                ? `AI Vision reading pages ${startPage}–${endPage} of ${numPages}...`
+                : `AI စာလုံးဖတ်စနစ်ဖြင့် စာမျက်နှာ ${startPage}–${endPage} / ${numPages} ကို ဖတ်နေပါသည်...`;
+
+              const apiBody = user
+                ? { pageImages, uid: user.id || user.uid, sessionToken: getToken() }
+                : { pageImages, userCustomKey };
+
+              const parsedData = await parseWithRetry(apiBody, scanLabel);
+              const newQuestions = Array.isArray(parsedData) ? parsedData : (parsedData.questions || []);
+              allQuestionsAccumulator = [...allQuestionsAccumulator, ...formatBatchQuestions(newQuestions)];
+
+              setProgress(10 + (endPage / numPages) * 80);
+            }
+            renderedSuccessfully = true;
+          } catch (renderErr) {
+            if (renderErr.name === 'AbortError') throw renderErr;
+            // If rendering failed before any pages were parsed and file is small (<= 3 MB), allow base64 fallback
+            if (allQuestionsAccumulator.length > 0 || uploadedFileObj.size > 3 * 1024 * 1024 || !uploadedPdfBase64) {
+              throw renderErr;
+            }
+            console.warn('PDF page rendering failed, falling back to direct base64:', renderErr);
+          } finally {
+            if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+              try { await pdfDoc.destroy(); } catch { /* ignore cleanup error */ }
+            }
+          }
         }
 
-        const parsedData = await response.json();
-        const newQuestions = Array.isArray(parsedData) ? parsedData : (parsedData.questions || []);
-
-        allQuestionsAccumulator = newQuestions.map(q => ({
-          ...q,
-          type: (q.type || 'mcq').toLowerCase(),
-          question: q.question || "Question text missing",
-          options: q.options || [],
-          correctAnswerIndex: q.correctAnswerIndex ?? 0,
-          answerText: q.answerText || "",
-          colA: q.colA || [],
-          colB: q.colB || [],
-          correctMatches: q.correctMatches || {}
-        }));
+        if (!renderedSuccessfully) {
+          setProgress(60);
+          const scanLabel = lang === 'en' ? 'AI Vision reading document pages...' : 'AI စာလုံးဖတ်စနစ်ဖြင့် စာရွက်စာတမ်းကို ခွဲခြမ်းနေပါသည်...';
+          const apiBody = user
+            ? { pdfBase64: uploadedPdfBase64, uid: user.id || user.uid, sessionToken: getToken() }
+            : { pdfBase64: uploadedPdfBase64, userCustomKey };
+          const parsedData = await parseWithRetry(apiBody, scanLabel);
+          const newQuestions = Array.isArray(parsedData) ? parsedData : (parsedData.questions || []);
+          allQuestionsAccumulator = formatBatchQuestions(newQuestions);
+        }
       } else {
         // STANDARD TEXT / DOCX BATCH PARSING
         const lines = (textToProcess || '').split(/\n+/);
@@ -2325,6 +2352,9 @@ export default function App() {
             {/* Questions List */}
             <div className="space-y-6">
               {previewQuestions.map((q, qIdx) => {
+                const questionNumber = q.type === 'header'
+                  ? null
+                  : previewQuestions.slice(0, qIdx + 1).filter(item => item.type !== 'header').length;
                 const hasEmptyAnswer = 
                   (q.type === 'mcq' && (!q.options || q.options.length === 0 || q.correctAnswerIndex >= q.options.length)) ||
                   (q.type === 'fib' && (!q.answerText || q.answerText.trim() === '')) ||
@@ -2339,7 +2369,7 @@ export default function App() {
                     <div className="flex items-center justify-between mb-4">
                       <div className="flex items-center gap-3">
                         <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest border ${th.pill}`}>
-                          {t[lang].questionLabel} {qIdx + 1}
+                          {q.type === 'header' ? 'Section / Passage' : `${t[lang].questionLabel} ${questionNumber}`}
                         </span>
 
                         <select
@@ -2349,6 +2379,8 @@ export default function App() {
                             const updated = [...previewQuestions];
                             let newOptions = updated[qIdx].options || [];
                             let newCorrectIdx = updated[qIdx].correctAnswerIndex ?? 0;
+                            let newText = updated[qIdx].text || '';
+                            let newQuestion = updated[qIdx].question || '';
 
                             if (newType === 'tf') {
                               newOptions = ['True', 'False'];
@@ -2358,11 +2390,19 @@ export default function App() {
                                 newOptions = ['', '', '', ''];
                               }
                               newCorrectIdx = 0;
+                            } else if (newType === 'header' && !newText && newQuestion) {
+                              newText = newQuestion;
+                            }
+
+                            if (newType !== 'header' && !newQuestion && newText) {
+                              newQuestion = newText;
                             }
 
                             updated[qIdx] = {
                               ...updated[qIdx],
                               type: newType,
+                              text: newText,
+                              question: newQuestion,
                               options: newOptions,
                               correctAnswerIndex: newCorrectIdx
                             };
@@ -2374,6 +2414,7 @@ export default function App() {
                           <option value="fib">Fill-in-the-Blank</option>
                           <option value="matching">Matching</option>
                           <option value="tf">True / False</option>
+                          <option value="header">Section / Passage</option>
                         </select>
 
                         {hasEmptyAnswer && (
@@ -2396,22 +2437,26 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* Question Text Input */}
+                    {/* Question / Header Text Input */}
                     <div className="mb-4">
                       <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5">
-                        {t[lang].questionPrompt}
+                        {q.type === 'header' ? 'Section Title / Reading Passage' : t[lang].questionPrompt}
                       </label>
                       <textarea
-                        rows={2}
-                        value={q.question || ''}
+                        rows={q.type === 'header' ? 3 : 2}
+                        value={q.type === 'header' ? (q.text || '') : (q.question || '')}
                         onChange={(e) => {
                           const updated = [...previewQuestions];
-                          updated[qIdx] = { ...updated[qIdx], question: e.target.value };
+                          if (q.type === 'header') {
+                            updated[qIdx] = { ...updated[qIdx], text: e.target.value };
+                          } else {
+                            updated[qIdx] = { ...updated[qIdx], question: e.target.value };
+                          }
                           setPreviewQuestions(updated);
                         }}
                         className={`w-full p-3.5 rounded-xl border text-sm font-medium outline-none leading-relaxed ${th.inputBg}`}
                       />
-                      {q.question && q.question.includes('<u>') && (
+                      {q.type !== 'header' && q.question && q.question.includes('<u>') && (
                         <div className="mt-2 text-xs text-slate-500 flex items-center gap-2">
                           <span className="font-semibold uppercase text-[10px] tracking-wider">Preview:</span>
                           <span className={th.textMain}>{renderFormattedQuestion(q.question)}</span>
