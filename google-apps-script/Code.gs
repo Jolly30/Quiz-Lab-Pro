@@ -43,100 +43,13 @@ function doPost(e) {
     form.setIsQuiz(true);
     form.setDescription('Exported from Quiz Lab Pro. Make a copy to save to your own Google Drive (temporary link expires in 24 hours).');
 
-    var itemIndex = 0;
-    var pendingGradings = [];
-
-    for (var i = 0; i < questions.length; i++) {
-      var q = questions[i];
-      var type = (q.type || 'mcq').toLowerCase();
-
-      if (type === 'header') {
-        if (q.text) {
-          form.addSectionHeaderItem().setTitle(q.text);
-          itemIndex++;
-        }
-        continue;
-      }
-
-      if (type === 'matching') {
-        var colA = Array.isArray(q.colA) ? q.colA : [];
-        var colB = Array.isArray(q.colB) ? q.colB : [];
-        var rowAnswers = Array.isArray(q.rowAnswers) ? q.rowAnswers : [];
-        var uniqueRows = [];
-        var uniqueRowAnswers = [];
-        var seenRows = {};
-        for (var r = 0; r < colA.length; r++) {
-          var rowText = String(colA[r] || '').trim();
-          if (rowText && !seenRows[rowText]) {
-            seenRows[rowText] = true;
-            uniqueRows.push(rowText);
-            uniqueRowAnswers.push(String(rowAnswers[r] || '').trim());
-          }
-        }
-        var uniqueCols = [];
-        var seenCols = {};
-        for (var c = 0; c < colB.length; c++) {
-          var colText = String(colB[c] || '').trim();
-          if (colText && !seenCols[colText]) {
-            seenCols[colText] = true;
-            uniqueCols.push(colText);
-          }
-        }
-        if (uniqueRows.length > 0 && uniqueCols.length > 0) {
-          var grid = form.addGridItem();
-          grid.setTitle(q.question || 'Match the following');
-          grid.setRows(uniqueRows);
-          grid.setColumns(uniqueCols);
-          pendingGradings.push({
-            index: itemIndex,
-            type: 'matching',
-            rowAnswers: uniqueRowAnswers
-          });
-          itemIndex++;
-        }
-        continue;
-      }
-
-      if (type === 'fib') {
-        var textItem = form.addTextItem();
-        textItem.setTitle(q.question || 'Fill in the blank');
-        textItem.setPoints(1);
-        if (q.answerText) {
-          textItem.setGeneralFeedback(
-            FormApp.createFeedback().setText('Answer key: ' + q.answerText).build()
-          );
-          pendingGradings.push({
-            index: itemIndex,
-            type: 'fib',
-            answerText: String(q.answerText)
-          });
-        }
-        itemIndex++;
-        continue;
-      }
-
-      // Default: MCQ or True/False
-      var options = Array.isArray(q.options) && q.options.length > 0 ? q.options : ['Option 1'];
-      var correctIdx = typeof q.correctAnswerIndex === 'number' ? q.correctAnswerIndex : 0;
-      if (correctIdx < 0 || correctIdx >= options.length) correctIdx = 0;
-
-      var mcItem = form.addMultipleChoiceItem();
-      mcItem.setTitle(q.question || 'Question');
-      mcItem.setPoints(1);
-
-      var choices = [];
-      for (var j = 0; j < options.length; j++) {
-        choices.push(mcItem.createChoice(String(options[j]), j === correctIdx));
-      }
-      mcItem.setChoices(choices);
-      itemIndex++;
-    }
-
     var formId = form.getId();
-    var gradingStatus = { applied: true };
-    if (pendingGradings.length > 0) {
-      gradingStatus = applyRestApiGrading_(formId, pendingGradings);
+    var gradingStatus = createViaRestApi_(formId, questions);
+    if (!gradingStatus.applied && gradingStatus.chunkIndex === 0) {
+      // Automatic fallback to FormApp if Forms REST API is not enabled yet
+      createViaFormApp_(form, questions);
     }
+
     var file = DriveApp.getFileById(formId);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 
@@ -153,98 +66,255 @@ function doPost(e) {
   }
 }
 
-function applyRestApiGrading_(formId, pendingGradings) {
+function createViaRestApi_(formId, questions) {
   try {
     var token = ScriptApp.getOAuthToken();
-    var baseUrl = 'https://forms.googleapis.com/v1/forms/' + formId;
-    var getRes = UrlFetchApp.fetch(baseUrl, {
-      method: 'get',
-      headers: { Authorization: 'Bearer ' + token },
-      muteHttpExceptions: true
-    });
-    if (getRes.getResponseCode() !== 200) {
-      return { applied: false, step: 'get', code: getRes.getResponseCode(), body: getRes.getContentText() };
-    }
-
-    var formObj = JSON.parse(getRes.getContentText() || '{}');
-    var items = Array.isArray(formObj.items) ? formObj.items : [];
     var requests = [];
+    var itemIndex = 0;
 
-    for (var i = 0; i < pendingGradings.length; i++) {
-      var entry = pendingGradings[i];
-      var item = items[entry.index];
-      if (!item || !item.itemId) continue;
+    for (var i = 0; i < questions.length; i++) {
+      var q = questions[i];
+      var type = (q.type || 'mcq').toLowerCase();
 
-      if (entry.type === 'fib' && entry.answerText && item.questionItem) {
-        requests.push({
-          updateItem: {
-            item: {
-              itemId: item.itemId,
-              questionItem: {
-                question: {
-                  grading: {
-                    pointValue: 1,
-                    correctAnswers: {
-                      answers: [{ value: entry.answerText }]
+      if (type === 'header') {
+        var headerText = String(q.text || '').trim();
+        if (headerText) {
+          requests.push({
+            createItem: {
+              item: {
+                title: headerText,
+                textItem: {}
+              },
+              location: { index: itemIndex++ }
+            }
+          });
+        }
+        continue;
+      }
+
+      if (type === 'matching') {
+        var colA = Array.isArray(q.colA) ? q.colA : [];
+        var colB = Array.isArray(q.colB) ? q.colB : [];
+        var rowAnswers = Array.isArray(q.rowAnswers) ? q.rowAnswers : [];
+        var seenRows = {};
+        var seenCols = {};
+        var uniqueCols = [];
+        for (var c = 0; c < colB.length; c++) {
+          var colText = String(colB[c] || '').trim();
+          if (colText && !seenCols[colText]) {
+            seenCols[colText] = true;
+            uniqueCols.push({ value: colText });
+          }
+        }
+        var rowQuestions = [];
+        for (var r = 0; r < colA.length; r++) {
+          var rowText = String(colA[r] || '').trim();
+          if (rowText && !seenRows[rowText]) {
+            seenRows[rowText] = true;
+            var ansText = String(rowAnswers[r] || '').trim();
+            var rowObj = { rowQuestion: { title: rowText } };
+            if (ansText && seenCols[ansText]) {
+              rowObj.grading = {
+                pointValue: 1,
+                correctAnswers: { answers: [{ value: ansText }] }
+              };
+            }
+            rowQuestions.push(rowObj);
+          }
+        }
+        if (rowQuestions.length > 0 && uniqueCols.length > 0) {
+          requests.push({
+            createItem: {
+              item: {
+                title: String(q.question || '').trim() || 'Match the following',
+                questionGroupItem: {
+                  questions: rowQuestions,
+                  grid: {
+                    columns: {
+                      type: 'RADIO',
+                      options: uniqueCols
                     }
                   }
                 }
-              }
-            },
-            location: { index: entry.index },
-            updateMask: 'questionItem.question.grading'
-          }
-        });
-      } else if (entry.type === 'matching' && item.questionGroupItem && Array.isArray(item.questionGroupItem.questions)) {
-        var existingRows = item.questionGroupItem.questions;
-        var updatedRows = [];
-        for (var r = 0; r < existingRows.length; r++) {
-          var rowObj = existingRows[r];
-          var ans = entry.rowAnswers[r];
-          var updatedRow = {
-            rowQuestion: rowObj.rowQuestion
+              },
+              location: { index: itemIndex++ }
+            }
+          });
+        }
+        continue;
+      }
+
+      if (type === 'fib') {
+        var fibTitle = String(q.question || '').trim() || 'Fill in the blank';
+        var fibAns = String(q.answerText || '').trim();
+        var fibQuestion = {
+          textQuestion: { paragraph: false }
+        };
+        if (fibAns) {
+          fibQuestion.grading = {
+            pointValue: 1,
+            correctAnswers: { answers: [{ value: fibAns }] },
+            generalFeedback: { text: 'Answer key: ' + fibAns }
           };
-          if (ans) {
-            updatedRow.grading = {
-              pointValue: 1,
-              correctAnswers: {
-                answers: [{ value: ans }]
-              }
-            };
-          }
-          updatedRows.push(updatedRow);
+        } else {
+          fibQuestion.grading = { pointValue: 1 };
         }
         requests.push({
-          updateItem: {
+          createItem: {
             item: {
-              itemId: item.itemId,
-              questionGroupItem: {
-                questions: updatedRows,
-                grid: item.questionGroupItem.grid
-              }
+              title: fibTitle,
+              questionItem: { question: fibQuestion }
             },
-            location: { index: entry.index },
-            updateMask: 'questionGroupItem.questions'
+            location: { index: itemIndex++ }
           }
         });
+        continue;
       }
+
+      // Default: MCQ or True/False
+      var rawOptions = Array.isArray(q.options) && q.options.length > 0 ? q.options : ['Option 1'];
+      var rawCorrectIdx = typeof q.correctAnswerIndex === 'number' ? q.correctAnswerIndex : 0;
+      if (rawCorrectIdx < 0 || rawCorrectIdx >= rawOptions.length) rawCorrectIdx = 0;
+
+      var seenOpts = {};
+      var uniqueOpts = [];
+      var correctVal = '';
+      for (var j = 0; j < rawOptions.length; j++) {
+        var optText = String(rawOptions[j] || '').trim();
+        if (!optText) continue;
+        if (!seenOpts[optText]) {
+          seenOpts[optText] = true;
+          uniqueOpts.push({ value: optText });
+        }
+        if (j === rawCorrectIdx) {
+          correctVal = optText;
+        }
+      }
+      if (uniqueOpts.length === 0) {
+        uniqueOpts.push({ value: 'Option 1' });
+      }
+      if (!correctVal) {
+        correctVal = uniqueOpts[0].value;
+      }
+
+      requests.push({
+        createItem: {
+          item: {
+            title: String(q.question || '').trim() || 'Question',
+            questionItem: {
+              question: {
+                choiceQuestion: {
+                  type: 'RADIO',
+                  options: uniqueOpts
+                },
+                grading: {
+                  pointValue: 1,
+                  correctAnswers: { answers: [{ value: correctVal }] }
+                }
+              }
+            }
+          },
+          location: { index: itemIndex++ }
+        }
+      });
     }
 
-    if (requests.length > 0) {
-      var batchRes = UrlFetchApp.fetch(baseUrl + ':batchUpdate', {
+    var CHUNK_SIZE = 100;
+    var batchUrl = 'https://forms.googleapis.com/v1/forms/' + formId + ':batchUpdate';
+    for (var start = 0; start < requests.length; start += CHUNK_SIZE) {
+      var chunkIndex = Math.floor(start / CHUNK_SIZE);
+      var chunk = requests.slice(start, start + CHUNK_SIZE);
+      var res = UrlFetchApp.fetch(batchUrl, {
         method: 'post',
         contentType: 'application/json',
         headers: { Authorization: 'Bearer ' + token },
-        payload: JSON.stringify({ requests: requests }),
+        payload: JSON.stringify({ requests: chunk }),
         muteHttpExceptions: true
       });
-      if (batchRes.getResponseCode() !== 200) {
-        return { applied: false, step: 'batchUpdate', code: batchRes.getResponseCode(), body: batchRes.getContentText() };
+      if (res.getResponseCode() !== 200) {
+        return {
+          applied: false,
+          mode: 'rest',
+          chunkIndex: chunkIndex,
+          code: res.getResponseCode(),
+          body: res.getContentText()
+        };
       }
     }
-    return { applied: true };
+
+    return { applied: true, mode: 'rest', count: itemIndex };
   } catch (e) {
-    return { applied: false, step: 'exception', error: String(e) };
+    return { applied: false, mode: 'rest', chunkIndex: 0, error: String(e) };
+  }
+}
+
+function createViaFormApp_(form, questions) {
+  for (var i = 0; i < questions.length; i++) {
+    var q = questions[i];
+    var type = (q.type || 'mcq').toLowerCase();
+
+    if (type === 'header') {
+      if (q.text) {
+        form.addSectionHeaderItem().setTitle(q.text);
+      }
+      continue;
+    }
+
+    if (type === 'matching') {
+      var colA = Array.isArray(q.colA) ? q.colA : [];
+      var colB = Array.isArray(q.colB) ? q.colB : [];
+      var uniqueRows = [];
+      var seenRows = {};
+      for (var r = 0; r < colA.length; r++) {
+        var rowText = String(colA[r] || '').trim();
+        if (rowText && !seenRows[rowText]) {
+          seenRows[rowText] = true;
+          uniqueRows.push(rowText);
+        }
+      }
+      var uniqueCols = [];
+      var seenCols = {};
+      for (var c = 0; c < colB.length; c++) {
+        var colText = String(colB[c] || '').trim();
+        if (colText && !seenCols[colText]) {
+          seenCols[colText] = true;
+          uniqueCols.push(colText);
+        }
+      }
+      if (uniqueRows.length > 0 && uniqueCols.length > 0) {
+        var grid = form.addGridItem();
+        grid.setTitle(q.question || 'Match the following');
+        grid.setRows(uniqueRows);
+        grid.setColumns(uniqueCols);
+      }
+      continue;
+    }
+
+    if (type === 'fib') {
+      var textItem = form.addTextItem();
+      textItem.setTitle(q.question || 'Fill in the blank');
+      textItem.setPoints(1);
+      if (q.answerText) {
+        textItem.setGeneralFeedback(
+          FormApp.createFeedback().setText('Answer key: ' + q.answerText).build()
+        );
+      }
+      continue;
+    }
+
+    var options = Array.isArray(q.options) && q.options.length > 0 ? q.options : ['Option 1'];
+    var correctIdx = typeof q.correctAnswerIndex === 'number' ? q.correctAnswerIndex : 0;
+    if (correctIdx < 0 || correctIdx >= options.length) correctIdx = 0;
+
+    var mcItem = form.addMultipleChoiceItem();
+    mcItem.setTitle(q.question || 'Question');
+    mcItem.setPoints(1);
+
+    var choices = [];
+    for (var j = 0; j < options.length; j++) {
+      choices.push(mcItem.createChoice(String(options[j]), j === correctIdx));
+    }
+    mcItem.setChoices(choices);
   }
 }
 
