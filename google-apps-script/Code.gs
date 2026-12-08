@@ -153,8 +153,7 @@ function createViaRestApi_(formId, questions) {
         if (fibAns) {
           fibQuestion.grading = {
             pointValue: 1,
-            correctAnswers: { answers: [{ value: fibAns }] },
-            generalFeedback: { text: 'Answer key: ' + fibAns }
+            correctAnswers: { answers: [{ value: fibAns }] }
           };
         } else {
           fibQuestion.grading = { pointValue: 1 };
