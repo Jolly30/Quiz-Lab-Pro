@@ -14,6 +14,7 @@ Quiz Lab Pro is an intelligent, AI-powered educational exam parser and interacti
   * **Interactive Matching Column**: A grid column connector that maps terms to their corresponding matches, providing interactive connection lines and detailed correct/incorrect reviews.
   * **Section Headers**: Group and organize questions logically.
 * **Hierarchical Organization**: Organize modules using custom folders. Features support to create, rename, expand/collapse, and delete folders and modules.
+* **One-Click Google Form Export**: Exports quizzes (MCQ, True/False, Short Answer/FIB, Matching Grids, and Section Headers) directly to a copyable Google Form Quiz with automatic answer keys and points via `/api/export-form` and Google Apps Script (`Forms API v1` + `FormApp` fallback).
 * **Dual-Language Interface**: Full application localization in **English** and **Myanmar (Burmese)**.
 * **Firebase Cloud Sync**: Synchronizes folders, modules, and progress data in real time to Firestore database with Google Authentication. Falls back to offline-first LocalStorage when in local development or offline.
 * **Refined Design**: Adaptive dark/light theme, built-in splash screen loader, responsive layouts for mobile and desktop viewports, and custom loading states.
@@ -172,8 +173,12 @@ User → Google Sign-In → Firebase Auth → ID Token → Server verifies token
 
 ```text
 ├── api/
+│   ├── export-form.js      # Vercel Serverless Function for Google Form export
 │   ├── firebase-admin.js   # Firebase Admin SDK initialization (dynamic imports)
 │   └── parse.js            # Vercel Serverless Function handling Gemini API requests
+├── google-apps-script/
+│   ├── Code.gs             # Google Apps Script Web App (Forms API batchUpdate + FormApp fallback)
+│   └── appsscript.json     # Apps Script manifest & required OAuth scopes
 ├── public/
 │   ├── file.svg            # Animated splash graphic
 │   ├── logo_v2.png         # PWA and app favicon/icon
@@ -201,6 +206,16 @@ User → Google Sign-In → Firebase Auth → ID Token → Server verifies token
 |----------|-------|-------------|
 | `GEMINI_API_KEY` | Server-side only | Google Gemini API key for AI parsing |
 | `FIREBASE_SERVICE_ACCOUNT` | Server-side only | Firebase Admin SDK service account JSON (for token verification) |
+| `GOOGLE_FORMS_WEBHOOK_URL` | Server-side only | Deployed Google Apps Script Web App `/exec` URL for Google Form export |
+| `GOOGLE_FORMS_WEBHOOK_SECRET` | Server-side only | Optional shared secret matching `WEBHOOK_SECRET` in Apps Script Properties |
+
+### Google Form Export Setup (Optional)
+
+1. Open [script.new](https://script.new/) and paste `google-apps-script/Code.gs` into `Code.gs`.
+2. In **Project Settings**, enable **Show "appsscript.json" manifest file in editor**, and paste `google-apps-script/appsscript.json` into `appsscript.json`.
+3. In [Google Cloud Console](https://console.cloud.google.com/), create/select a project, enable **Google Forms API** and **Google Drive API**, configure the **OAuth consent screen**, and link the **Project number** in Apps Script **Project Settings → Google Cloud Platform (GCP) Project**.
+4. Authorize the script scopes once in the editor, then click **Deploy → New deployment → Web app** (`Execute as: Me`, `Who has access: Anyone`).
+5. Add the resulting `/exec` URL as `GOOGLE_FORMS_WEBHOOK_URL` in Vercel and `.env`. Temporary source forms auto-delete after 24 hours; user copies saved via **Make a copy** remain permanently in their own Google Drive.
 
 ### .env.example
 
