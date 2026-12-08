@@ -353,7 +353,17 @@ export default function App() {
 
   const handleExportGoogleForm = async (quizTitle, rawQuestions) => {
     if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) return;
-    setGoogleFormModal({ status: 'loading', title: quizTitle || 'Quiz Lab Pro Export', copyUrl: null, error: null });
+    const summary = rawQuestions.reduce((acc, q) => {
+      const type = (q?.type || 'mcq').toLowerCase();
+      if (type === 'header') return acc;
+      acc.total += 1;
+      if (type === 'fib') acc.fib += 1;
+      else if (type === 'matching') acc.matching += 1;
+      else acc.mcq += 1;
+      return acc;
+    }, { total: 0, mcq: 0, fib: 0, matching: 0 });
+
+    setGoogleFormModal({ status: 'loading', title: quizTitle || 'Quiz Lab Pro Export', summary, copyUrl: null, error: null });
 
     try {
       const response = await fetch('/api/export-form', {
@@ -370,6 +380,7 @@ export default function App() {
       setGoogleFormModal({
         status: 'ready',
         title: quizTitle || 'Quiz Lab Pro Export',
+        summary,
         copyUrl: data.copyUrl,
         expiresAt: data.expiresAt,
         error: null
@@ -378,6 +389,7 @@ export default function App() {
       setGoogleFormModal({
         status: 'error',
         title: quizTitle || 'Quiz Lab Pro Export',
+        summary,
         copyUrl: null,
         error: err.message || 'Failed to generate Google Form.'
       });
@@ -2865,15 +2877,44 @@ export default function App() {
 
               {googleFormModal.status === 'ready' && (
                 <>
-                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-4" />
-                  <h3 className={`text-xl font-bold mb-2 ${th.textMain}`}>Google Form Ready</h3>
-                  <p className={`text-sm mb-6 leading-relaxed ${th.textMuted}`}>
-                    Save a copy to your Google Drive.
-                    <br />
-                    <span className="text-xs text-amber-500 font-semibold">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto mb-4">
+                    <CheckCircle2 className="w-6 h-6 text-emerald-500" />
+                  </div>
+                  <h3 className={`text-xl font-bold mb-1 ${th.textMain}`}>Google Form Ready</h3>
+                  <p className={`text-xs font-medium mb-4 truncate ${th.textMuted}`}>{googleFormModal.title}</p>
+
+                  {googleFormModal.summary && (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 mb-4">
+                      <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${isDark ? 'bg-slate-800/80 border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-700'}`}>
+                        {googleFormModal.summary.total} Questions
+                      </span>
+                      {googleFormModal.summary.mcq > 0 && (
+                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${isDark ? 'bg-purple-500/10 border-purple-500/30 text-purple-300' : 'bg-purple-50 border-purple-200 text-purple-700'}`}>
+                          {googleFormModal.summary.mcq} MCQ
+                        </span>
+                      )}
+                      {googleFormModal.summary.fib > 0 && (
+                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${isDark ? 'bg-blue-500/10 border-blue-500/30 text-blue-300' : 'bg-blue-50 border-blue-200 text-blue-700'}`}>
+                          {googleFormModal.summary.fib} Short Answer
+                        </span>
+                      )}
+                      {googleFormModal.summary.matching > 0 && (
+                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${isDark ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700'}`}>
+                          {googleFormModal.summary.matching} Matching
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className={`text-left rounded-2xl p-4 mb-5 border space-y-2 text-xs ${isDark ? 'bg-slate-900/60 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                    <p className={`font-bold ${th.textMain}`}>How to save to your Drive:</p>
+                    <p>1. Click <strong className={th.textMain}>Open &amp; Copy</strong> below to open Google&apos;s copy prompt.</p>
+                    <p>2. Click the blue <strong className="text-blue-500">Make a copy</strong> button to save an editable quiz with answer keys.</p>
+                    <p className="text-[11px] text-amber-500 font-semibold pt-1">
                       One-time link • Auto-deletes in 24h
-                    </span>
-                  </p>
+                    </p>
+                  </div>
+
                   <div className="flex gap-3">
                     <button
                       onClick={() => setGoogleFormModal(null)}
@@ -2887,10 +2928,10 @@ export default function App() {
                         setGoogleFormModal({ ...googleFormModal, status: 'used', copyUrl: null });
                         if (url) window.open(url, '_blank', 'noopener,noreferrer');
                       }}
-                      className="flex-1 py-3 bg-purple-600 hover:bg-purple-500 rounded-xl font-bold uppercase text-xs text-white flex items-center justify-center gap-1.5 transition-colors"
+                      className="flex-1 py-3 bg-purple-600 hover:bg-purple-500 rounded-xl font-bold uppercase text-xs text-white flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-purple-600/20"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open & Copy</span>
+                      <span>Open &amp; Copy</span>
                     </button>
                   </div>
                 </>

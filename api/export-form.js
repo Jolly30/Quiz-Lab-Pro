@@ -48,17 +48,30 @@ export default async function handler(req, res) {
         };
       }
       if (type === 'matching') {
-        const colA = (q.colA || []).map((item) =>
+        const rawColA = (q.colA || []).map((item) =>
           formatForGoogleForm(typeof item === 'string' ? item : item?.text || '')
-        ).filter(Boolean);
-        const colB = (q.colB || []).map((item) =>
+        );
+        const rawColB = (q.colB || []).map((item) =>
           formatForGoogleForm(typeof item === 'string' ? item : item?.text || '')
-        ).filter(Boolean);
+        );
+        const colA = [];
+        const rowAnswers = [];
+        rawColA.forEach((aText, idx) => {
+          if (!aText) return;
+          const bIdx = q.correctMatches
+            ? (q.correctMatches[idx] ?? q.correctMatches[String(idx)] ?? idx)
+            : idx;
+          const ansText = rawColB[bIdx] || rawColB[idx] || '';
+          colA.push(aText);
+          rowAnswers.push(ansText);
+        });
+        const colB = Array.from(new Set(rawColB.filter(Boolean)));
         return {
           type: 'matching',
           question: formatForGoogleForm(q.question || 'Match the following'),
           colA,
-          colB
+          colB,
+          rowAnswers
         };
       }
       if (type === 'fib') {

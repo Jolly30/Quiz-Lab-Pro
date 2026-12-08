@@ -4,12 +4,17 @@
  * Setup:
  * 1. Open https://script.new/
  * 2. Paste this entire file into Code.gs and save.
- * 3. (Optional) Project Settings -> Script Properties -> Add WEBHOOK_SECRET.
- * 4. Click Deploy -> New deployment -> Web app:
+ * 3. (Optional) To enable auto-grading answer keys for Fill-in-the-Blank & Matching grids:
+ *    - Project Settings -> Show "appsscript.json" manifest file in editor.
+ *    - Add "https://www.googleapis.com/auth/forms.body" (plus "https://www.googleapis.com/auth/forms",
+ *      "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/script.external_request")
+ *      to "oauthScopes" in appsscript.json, then re-authorize.
+ * 4. (Optional) Project Settings -> Script Properties -> Add WEBHOOK_SECRET.
+ * 5. Click Deploy -> New deployment -> Web app:
  *    - Execute as: Me
  *    - Who has access: Anyone
- * 5. Copy the Web app URL and set it as GOOGLE_FORMS_WEBHOOK_URL in Vercel / .env.
- * 6. (Optional) Triggers -> Add Trigger -> cleanupExpiredForms -> Time-driven -> Day timer.
+ * 6. Copy the Web app URL and set it as GOOGLE_FORMS_WEBHOOK_URL in Vercel / .env.
+ * 7. (Optional) Triggers -> Add Trigger -> cleanupExpiredForms -> Time-driven -> Day timer.
  */
 
 var EXPIRY_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -38,6 +43,9 @@ function doPost(e) {
     form.setIsQuiz(true);
     form.setDescription('Exported from Quiz Lab Pro. Make a copy to save to your own Google Drive (temporary link expires in 24 hours).');
 
+    var itemIndex = 0;
+    var pendingGradings = [];
+
     for (var i = 0; i < questions.length; i++) {
       var q = questions[i];
       var type = (q.type || 'mcq').toLowerCase();
@@ -45,6 +53,7 @@ function doPost(e) {
       if (type === 'header') {
         if (q.text) {
           form.addSectionHeaderItem().setTitle(q.text);
+          itemIndex++;
         }
         continue;
       }
@@ -52,11 +61,38 @@ function doPost(e) {
       if (type === 'matching') {
         var colA = Array.isArray(q.colA) ? q.colA : [];
         var colB = Array.isArray(q.colB) ? q.colB : [];
-        if (colA.length > 0 && colB.length > 0) {
+        var rowAnswers = Array.isArray(q.rowAnswers) ? q.rowAnswers : [];
+        var uniqueRows = [];
+        var uniqueRowAnswers = [];
+        var seenRows = {};
+        for (var r = 0; r < colA.length; r++) {
+          var rowText = String(colA[r] || '').trim();
+          if (rowText && !seenRows[rowText]) {
+            seenRows[rowText] = true;
+            uniqueRows.push(rowText);
+            uniqueRowAnswers.push(String(rowAnswers[r] || '').trim());
+          }
+        }
+        var uniqueCols = [];
+        var seenCols = {};
+        for (var c = 0; c < colB.length; c++) {
+          var colText = String(colB[c] || '').trim();
+          if (colText && !seenCols[colText]) {
+            seenCols[colText] = true;
+            uniqueCols.push(colText);
+          }
+        }
+        if (uniqueRows.length > 0 && uniqueCols.length > 0) {
           var grid = form.addGridItem();
           grid.setTitle(q.question || 'Match the following');
-          grid.setRows(colA);
-          grid.setColumns(colB);
+          grid.setRows(uniqueRows);
+          grid.setColumns(uniqueCols);
+          pendingGradings.push({
+            index: itemIndex,
+            type: 'matching',
+            rowAnswers: uniqueRowAnswers
+          });
+          itemIndex++;
         }
         continue;
       }
@@ -66,8 +102,16 @@ function doPost(e) {
         textItem.setTitle(q.question || 'Fill in the blank');
         textItem.setPoints(1);
         if (q.answerText) {
-          textItem.setHelpText('Answer key: ' + q.answerText);
+          textItem.setGeneralFeedback(
+            FormApp.createFeedback().setText('Answer key: ' + q.answerText).build()
+          );
+          pendingGradings.push({
+            index: itemIndex,
+            type: 'fib',
+            answerText: String(q.answerText)
+          });
         }
+        itemIndex++;
         continue;
       }
 
@@ -85,9 +129,13 @@ function doPost(e) {
         choices.push(mcItem.createChoice(String(options[j]), j === correctIdx));
       }
       mcItem.setChoices(choices);
+      itemIndex++;
     }
 
     var formId = form.getId();
+    if (pendingGradings.length > 0) {
+      applyRestApiGrading_(formId, pendingGradings);
+    }
     var file = DriveApp.getFileById(formId);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 
@@ -100,6 +148,95 @@ function doPost(e) {
     });
   } catch (err) {
     return jsonResponse({ success: false, error: err.message || String(err) });
+  }
+}
+
+function applyRestApiGrading_(formId, pendingGradings) {
+  try {
+    var token = ScriptApp.getOAuthToken();
+    var baseUrl = 'https://forms.googleapis.com/v1/forms/' + formId;
+    var getRes = UrlFetchApp.fetch(baseUrl, {
+      method: 'get',
+      headers: { Authorization: 'Bearer ' + token },
+      muteHttpExceptions: true
+    });
+    if (getRes.getResponseCode() !== 200) return;
+
+    var formObj = JSON.parse(getRes.getContentText() || '{}');
+    var items = Array.isArray(formObj.items) ? formObj.items : [];
+    var requests = [];
+
+    for (var i = 0; i < pendingGradings.length; i++) {
+      var entry = pendingGradings[i];
+      var item = items[entry.index];
+      if (!item || !item.itemId) continue;
+
+      if (entry.type === 'fib' && entry.answerText && item.questionItem) {
+        requests.push({
+          updateItem: {
+            item: {
+              itemId: item.itemId,
+              questionItem: {
+                question: {
+                  grading: {
+                    pointValue: 1,
+                    correctAnswers: {
+                      answers: [{ value: entry.answerText }]
+                    }
+                  }
+                }
+              }
+            },
+            location: { index: entry.index },
+            updateMask: 'questionItem.question.grading'
+          }
+        });
+      } else if (entry.type === 'matching' && item.questionGroupItem && Array.isArray(item.questionGroupItem.questions)) {
+        var existingRows = item.questionGroupItem.questions;
+        var updatedRows = [];
+        for (var r = 0; r < existingRows.length; r++) {
+          var rowObj = existingRows[r];
+          var ans = entry.rowAnswers[r];
+          var updatedRow = {
+            rowQuestion: rowObj.rowQuestion
+          };
+          if (ans) {
+            updatedRow.grading = {
+              pointValue: 1,
+              correctAnswers: {
+                answers: [{ value: ans }]
+              }
+            };
+          }
+          updatedRows.push(updatedRow);
+        }
+        requests.push({
+          updateItem: {
+            item: {
+              itemId: item.itemId,
+              questionGroupItem: {
+                questions: updatedRows,
+                grid: item.questionGroupItem.grid
+              }
+            },
+            location: { index: entry.index },
+            updateMask: 'questionGroupItem.questions.grading'
+          }
+        });
+      }
+    }
+
+    if (requests.length > 0) {
+      UrlFetchApp.fetch(baseUrl + ':batchUpdate', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + token },
+        payload: JSON.stringify({ requests: requests }),
+        muteHttpExceptions: true
+      });
+    }
+  } catch (e) {
+    // Gracefully skip if Forms REST API scope is not enabled yet
   }
 }
 
