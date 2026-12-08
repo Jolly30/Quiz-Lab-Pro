@@ -116,7 +116,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       copyUrl: data.copyUrl,
       formId: data.formId,
-      expiresAt: Date.now() + 24 * 60 * 60 * 1000
+      expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      gradingStatus: data.gradingStatus
     });
   } catch (err) {
     console.error('Google Form export error:', err);

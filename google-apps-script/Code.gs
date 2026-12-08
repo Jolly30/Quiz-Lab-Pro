@@ -133,8 +133,9 @@ function doPost(e) {
     }
 
     var formId = form.getId();
+    var gradingStatus = { applied: true };
     if (pendingGradings.length > 0) {
-      applyRestApiGrading_(formId, pendingGradings);
+      gradingStatus = applyRestApiGrading_(formId, pendingGradings);
     }
     var file = DriveApp.getFileById(formId);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
@@ -144,7 +145,8 @@ function doPost(e) {
     return jsonResponse({
       success: true,
       formId: formId,
-      copyUrl: 'https://docs.google.com/forms/d/' + formId + '/copy'
+      copyUrl: 'https://docs.google.com/forms/d/' + formId + '/copy',
+      gradingStatus: gradingStatus
     });
   } catch (err) {
     return jsonResponse({ success: false, error: err.message || String(err) });
@@ -160,7 +162,9 @@ function applyRestApiGrading_(formId, pendingGradings) {
       headers: { Authorization: 'Bearer ' + token },
       muteHttpExceptions: true
     });
-    if (getRes.getResponseCode() !== 200) return;
+    if (getRes.getResponseCode() !== 200) {
+      return { applied: false, step: 'get', code: getRes.getResponseCode(), body: getRes.getContentText() };
+    }
 
     var formObj = JSON.parse(getRes.getContentText() || '{}');
     var items = Array.isArray(formObj.items) ? formObj.items : [];
@@ -220,23 +224,27 @@ function applyRestApiGrading_(formId, pendingGradings) {
               }
             },
             location: { index: entry.index },
-            updateMask: 'questionGroupItem.questions.grading'
+            updateMask: 'questionGroupItem.questions'
           }
         });
       }
     }
 
     if (requests.length > 0) {
-      UrlFetchApp.fetch(baseUrl + ':batchUpdate', {
+      var batchRes = UrlFetchApp.fetch(baseUrl + ':batchUpdate', {
         method: 'post',
         contentType: 'application/json',
         headers: { Authorization: 'Bearer ' + token },
         payload: JSON.stringify({ requests: requests }),
         muteHttpExceptions: true
       });
+      if (batchRes.getResponseCode() !== 200) {
+        return { applied: false, step: 'batchUpdate', code: batchRes.getResponseCode(), body: batchRes.getContentText() };
+      }
     }
+    return { applied: true };
   } catch (e) {
-    // Gracefully skip if Forms REST API scope is not enabled yet
+    return { applied: false, step: 'exception', error: String(e) };
   }
 }
 
