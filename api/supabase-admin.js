@@ -9,8 +9,27 @@ const serviceKey = process.env.SUPABASE_SERVICE_KEY?.trim()?.replace(/^["']|["']
 const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()?.replace(/^["']|["']$/g, '');
 const key = (serviceKey && serviceKey.startsWith('eyJ')) ? serviceKey : (serviceKey || anonKey);
 
-const supabaseAdmin = createClient(supabaseUrl, key, {
-  auth: { persistSession: false, autoRefreshToken: false }
-});
+const supabaseAdmin = (supabaseUrl && key)
+  ? createClient(supabaseUrl, key, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    })
+  : null;
 
-export { supabaseAdmin };
+async function getUser(req) {
+  if (!supabaseAdmin) return null;
+  const token = req.headers['x-session-token'];
+  if (!token) return null;
+  try {
+    const { data } = await supabaseAdmin
+      .from('sessions')
+      .select('user_id, email')
+      .eq('token', token)
+      .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+      .single();
+    return data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export { supabaseAdmin, getUser };

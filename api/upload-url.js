@@ -1,5 +1,5 @@
 /* global process */
-import { supabaseAdmin } from './supabase-admin.js';
+import { supabaseAdmin, getUser } from './supabase-admin.js';
 export const maxDuration = 60;
 
 function setCorsHeaders(res) {
@@ -20,25 +20,12 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { userCustomKey, uid, sessionToken, fileSize, mimeType, displayName } = req.body;
-    const token = req.headers['x-session-token'] || sessionToken;
+    const { userCustomKey, fileSize, mimeType, displayName } = req.body;
 
     let apiKey = process.env.GEMINI_API_KEY;
 
-    let targetUserId = uid;
-    if (!targetUserId && token && supabaseAdmin) {
-      try {
-        const { data: session } = await supabaseAdmin
-          .from('sessions')
-          .select('user_id')
-          .eq('token', token)
-          .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
-          .single();
-        targetUserId = session?.user_id;
-      } catch (err) {
-        console.warn('Session lookup failed:', err.message);
-      }
-    }
+    const user = await getUser(req);
+    const targetUserId = user?.user_id;
 
     if (targetUserId && supabaseAdmin) {
       try {

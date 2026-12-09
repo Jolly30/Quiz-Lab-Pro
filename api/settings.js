@@ -1,22 +1,9 @@
-import { supabaseAdmin } from './supabase-admin.js';
-
-async function getUser(req) {
-  const token = req.headers['x-session-token'];
-  if (!token) return null;
-  try {
-    const { data } = await supabaseAdmin
-      .from('sessions')
-      .select('user_id, email')
-      .eq('token', token)
-      .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
-      .single();
-    return data ?? null;
-  } catch {
-    return null;
-  }
-}
+import { supabaseAdmin, getUser } from './supabase-admin.js';
 
 export default async function handler(req, res) {
+  if (!supabaseAdmin) {
+    return res.status(503).json({ error: 'Cloud storage is not configured.' });
+  }
   const user = await getUser(req);
   if (!user || !user.user_id) {
     return res.status(401).json({ error: 'Unauthorized: valid session required' });
