@@ -274,11 +274,10 @@ const formatNumber = (num, lang) => {
 // Stable question identifier generator across shuffles and renders
 const getQuestionId = (q, fallbackIdx) => {
   if (!q) return `q_unknown_${fallbackIdx}`;
-  if (q._uid) return q._uid;
-  const rawKey = q.question || q.text || `item_${fallbackIdx}`;
-  const slug = String(rawKey).trim().slice(0, 48).replace(/[^a-zA-Z0-9]/g, '_');
-  // Only type and question text define the question identity (options and indices shuffle!)
-  q._uid = `${q.type || 'q'}_${slug}`;
+  // Only trust v2 (index-based) ids — legacy text-slug _uid values collide on
+  // duplicate question stems and must be regenerated (issue #2, finding 4)
+  if (q._uid && q._uid.startsWith('v2:')) return q._uid;
+  q._uid = `v2:${q.type || 'q'}_${fallbackIdx}`;
   return q._uid;
 };
 
@@ -535,11 +534,17 @@ export default function App() {
           newFolders[row.display_name] = row.folder_name || 'Saved Modules';
         });
 
-        // Direct replacement — no stale merges
-        setSections(newData);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(newData));
-        setModuleFolders(newFolders);
-        localStorage.setItem(FOLDER_STORAGE_KEY, JSON.stringify(newFolders));
+        // Merge server rows into local state so local-only modules are never dropped
+        setSections(prev => {
+          const merged = { ...prev, ...newData };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+          return merged;
+        });
+        setModuleFolders(prev => {
+          const merged = { ...prev, ...newFolders };
+          localStorage.setItem(FOLDER_STORAGE_KEY, JSON.stringify(merged));
+          return merged;
+        });
       } catch (err) {
         console.warn('Failed to load modules from server:', err);
       }
@@ -572,8 +577,13 @@ export default function App() {
     localStorage.removeItem(API_KEY_STORAGE);
   };
 
-  const saveCustomKey = (key) => {
-    setUserCustomKey(key);
+  const keySyncTimerRef = useRef(null);
+
+  const persistCustomKey = (key) => {
+    if (keySyncTimerRef.current) {
+      clearTimeout(keySyncTimerRef.current);
+      keySyncTimerRef.current = null;
+    }
     localStorage.setItem(API_KEY_STORAGE, encodeKey(key));
 
     // Sync to server if logged in
@@ -586,7 +596,19 @@ export default function App() {
     }
   };
 
+  const saveCustomKey = (key) => {
+    setUserCustomKey(key);
+    if (keySyncTimerRef.current) clearTimeout(keySyncTimerRef.current);
+    keySyncTimerRef.current = setTimeout(() => {
+      persistCustomKey(key);
+    }, 500);
+  };
+
   const removeCustomKey = () => {
+    if (keySyncTimerRef.current) {
+      clearTimeout(keySyncTimerRef.current);
+      keySyncTimerRef.current = null;
+    }
     setUserCustomKey('');
     localStorage.removeItem(API_KEY_STORAGE);
 
@@ -869,7 +891,7 @@ export default function App() {
                 : `AI စာလုံးဖတ်စနစ်ဖြင့် စာမျက်နှာ ${startPage}–${endPage} / ${numPages} ကို ဖတ်နေပါသည်...`;
 
               const apiBody = user
-                ? { pageImages, uid: user.id || user.uid, sessionToken: getToken() }
+                ? { pageImages }
                 : { pageImages, userCustomKey };
 
               const parsedData = await parseWithRetry(apiBody, scanLabel);
@@ -897,7 +919,7 @@ export default function App() {
           setProgress(60);
           const scanLabel = lang === 'en' ? 'AI Vision reading document pages...' : 'AI စာလုံးဖတ်စနစ်ဖြင့် စာရွက်စာတမ်းကို ခွဲခြမ်းနေပါသည်...';
           const apiBody = user
-            ? { pdfBase64: uploadedPdfBase64, uid: user.id || user.uid, sessionToken: getToken() }
+            ? { pdfBase64: uploadedPdfBase64 }
             : { pdfBase64: uploadedPdfBase64, userCustomKey };
           const parsedData = await parseWithRetry(apiBody, scanLabel);
           const newQuestions = Array.isArray(parsedData) ? parsedData : (parsedData.questions || []);
@@ -935,9 +957,9 @@ export default function App() {
               : `အစု ${i + 1} / ${chunks.length} ကို လုပ်ဆောင်နေပါသည်... ${attempt > 0 ? `(အကြိမ် ${attempt})` : ''}`
             );
             console.log(`--- EXACT TEXT SENT TO AI (Batch ${i+1}) ---`, JSON.stringify(chunks[i]));
-            // Send sessionToken/uid (server reads key from Supabase) or userCustomKey
+            // Server reads key from Supabase via X-Session-Token header, or falls back to userCustomKey
             const apiBody = user
-              ? { rawInput: chunks[i], uid: user.id || user.uid, sessionToken: getToken() }
+              ? { rawInput: chunks[i] }
               : { rawInput: chunks[i], userCustomKey };
             const response = await fetch('/api/parse', {
               method: 'POST',
@@ -1039,7 +1061,7 @@ export default function App() {
   };
 
   // Phase 2: Save and confirm edited preview module
-  const handleSavePreview = () => {
+  const handleSavePreview = async () => {
     const finalName = (previewModuleName || '').trim() || `Module_${Object.keys(sections).length + 1}`;
     const targetFolder = (previewFolderName || '').trim() || 'Saved Modules';
     const finalQuestions = previewQuestions.filter(q => {
@@ -1109,15 +1131,19 @@ export default function App() {
     setExpandedFolders(prev => ({ ...prev, [targetFolder]: true }));
 
     if (user && getToken()) {
-      fetch('/api/modules', {
-        method: 'POST',
-        headers: apiHeaders(),
-        body: JSON.stringify({
-          display_name: finalName,
-          content: finalQuestions,
-          folder_name: targetFolder
-        })
-      }).catch(err => console.error('Preview save sync failed:', err));
+      try {
+        await fetch('/api/modules', {
+          method: 'POST',
+          headers: apiHeaders(),
+          body: JSON.stringify({
+            display_name: finalName,
+            content: finalQuestions,
+            folder_name: targetFolder
+          })
+        });
+      } catch (err) {
+        console.error('Preview save sync failed:', err);
+      }
     }
 
     // Reset import inputs and return to menu
@@ -2756,10 +2782,19 @@ export default function App() {
                                     type="button"
                                     onClick={() => {
                                       const updated = [...previewQuestions];
-                                      const nextColA = (updated[qIdx].colA || []).filter((_, i) => i !== pIdx);
-                                      const nextColB = (updated[qIdx].colB || []).filter((_, i) => i !== correctBIdx);
+                                      const origColA = updated[qIdx].colA || [];
+                                      const origColB = updated[qIdx].colB || [];
+                                      const origMatches = updated[qIdx].correctMatches || {};
+                                      const nextColA = origColA.filter((_, i) => i !== pIdx);
+                                      const nextColB = origColB.filter((_, i) => i !== correctBIdx);
                                       const nextMatches = {};
-                                      nextColA.forEach((_, i) => { nextMatches[i] = i; });
+                                      origColA.forEach((_, oldAIdx) => {
+                                        if (oldAIdx === pIdx) return;
+                                        const newAIdx = oldAIdx > pIdx ? oldAIdx - 1 : oldAIdx;
+                                        const oldBIdx = origMatches[oldAIdx] ?? oldAIdx;
+                                        const newBIdx = oldBIdx > correctBIdx ? oldBIdx - 1 : oldBIdx;
+                                        nextMatches[newAIdx] = newBIdx;
+                                      });
                                       updated[qIdx] = { ...updated[qIdx], colA: nextColA, colB: nextColB, correctMatches: nextMatches };
                                       setPreviewQuestions(updated);
                                     }}
@@ -3095,6 +3130,10 @@ export default function App() {
                   type="password" 
                   value={userCustomKey}
                   onChange={(e) => saveCustomKey(e.target.value)}
+                  onBlur={(e) => persistCustomKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') persistCustomKey(e.currentTarget.value);
+                  }}
                   placeholder={t[lang].pasteKey}
                   className={`w-full p-4 rounded-xl border text-sm font-mono outline-none transition-all shadow-inner ${userCustomKey ? (isDark ? 'bg-[#0B1120] border-green-500/50 text-green-400 focus:border-green-400' : 'bg-slate-50 border-green-400 text-green-700 focus:border-green-500') : th.inputBg}`}
                 />

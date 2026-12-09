@@ -47,6 +47,9 @@ export default async function handler(req, res) {
     }
 
     // 3. Create session in Supabase sessions table
+    if (!supabaseAdmin) {
+      return res.redirect(302, `${origin}/#auth_error=supabase_not_configured`);
+    }
     const { data: session, error: sessionError } = await supabaseAdmin
       .from('sessions')
       .insert({

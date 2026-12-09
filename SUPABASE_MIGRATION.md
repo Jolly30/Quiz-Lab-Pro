@@ -50,7 +50,7 @@ service_role key:  eyJhbGci...   (another long JWT — keep this SECRET)
 -- Modules table (replaces Firestore 'modules' collection)
 create table modules (
   id uuid default gen_random_uuid() primary key,
-  user_id uuid references auth.users not null,
+  user_id text not null,
   display_name text not null,
   content text not null,
   folder_name text default 'Saved Modules',
@@ -60,7 +60,7 @@ create table modules (
 
 -- Settings table (replaces Firestore 'settings/apiKeys' doc)
 create table user_settings (
-  user_id uuid references auth.users primary key,
+  user_id text primary key,
   gemini_key text,
   updated_at bigint default extract(epoch from now()) * 1000
 );
@@ -70,10 +70,10 @@ alter table modules enable row level security;
 alter table user_settings enable row level security;
 
 create policy "Users own their modules" on modules
-  for all using (auth.uid() = user_id);
+  for all using (auth.uid()::text = user_id);
 
 create policy "Users own their settings" on user_settings
-  for all using (auth.uid() = user_id);
+  for all using (auth.uid()::text = user_id);
 
 -- ⚠️ Required: enables real-time sync — without this, cross-device sync silently fails
 alter publication supabase_realtime add table modules;

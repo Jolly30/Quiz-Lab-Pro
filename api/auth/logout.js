@@ -6,7 +6,7 @@ export default async function handler(req, res) {
   }
 
   const token = req.headers['x-session-token'];
-  if (token) {
+  if (token && supabaseAdmin) {
     try {
       await supabaseAdmin.from('sessions').delete().eq('token', token);
     } catch (err) {

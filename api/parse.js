@@ -1,5 +1,5 @@
 /* global process */
-import { supabaseAdmin } from './supabase-admin.js';
+import { supabaseAdmin, getUser } from './supabase-admin.js';
 export const maxDuration = 60; // Vercel Node.js timeout allowance
 
 // --- Simple in-memory rate limiter (per-deployment, per-IP) ---
@@ -52,27 +52,14 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { rawInput, pdfBase64, fileUri, pageImages, userCustomKey, uid, sessionToken } = req.body;
+    const { rawInput, pdfBase64, fileUri, pageImages, userCustomKey } = req.body;
     const hasPageImages = Array.isArray(pageImages) && pageImages.length > 0;
-    const token = req.headers['x-session-token'] || sessionToken;
 
     // Resolve API key: Supabase user key → client custom key → server env
     let apiKey = process.env.GEMINI_API_KEY;
 
-    let targetUserId = uid;
-    if (!targetUserId && token && supabaseAdmin) {
-      try {
-        const { data: session } = await supabaseAdmin
-          .from('sessions')
-          .select('user_id')
-          .eq('token', token)
-          .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
-          .single();
-        targetUserId = session?.user_id;
-      } catch (err) {
-        console.warn('Session lookup failed in parse.js:', err.message);
-      }
-    }
+    const user = await getUser(req);
+    const targetUserId = user?.user_id;
 
     if (targetUserId && supabaseAdmin) {
       try {
@@ -147,7 +134,7 @@ CRITICAL PARSING RULES:
    - NEVER strip or remove <u> and </u> tags.
 8. READING PASSAGES & AUDIO/PICTURE-ONLY QUESTIONS (VISION / PDF):
    - When questions reference a shared reading passage, boxed text, cloze essay, or information table/flyer, output the passage/table text as a {"type": "header", "q_num": ..., "text": "..."} object right before the MCQ questions that belong to it.
-   - IMPORTANT FOR CLOZE PASSAGES SPLIT ACROSS PAGES (e.g. JLPT もんだい3): If a page ONLY shows a reading passage with numbered blanks like (14), (15), (16), (17) and the 4 answer choices are NOT printed on this page, output ONLY the passage as {"type": "header", ...} and DO NOT invent MCQs with placeholder options like ["1", "2", "3", "4"]. Conversely, if a page ONLY shows numbered items with 4 choices (e.g. [14] 1 も 2 は 3 の 4 と) without a full sentence, output each as an "mcq" with "question": "(14)" (matching its number) and its real "options".
+   - IMPORTANT FOR CLOZE PASSAGES SPLIT ACROSS PAGES (e.g. JLPT もんだい3): NEVER invent, guess, or fabricate MCQ options that are not literally printed on the page (neither placeholder ["1", "2", "3", "4"] nor guessed words/particles like ["に", "で", "を", "と"]). Only create an "mcq" object if its actual answer choices are visibly printed on that page. If a page ONLY shows a reading passage with numbered blanks like (14), (15), (16), (17) and the choices are on a later page, output ONLY the full passage as {"type": "header", ...} and zero "mcq" objects. Conversely, if a page ONLY shows numbered items with 4 printed choices (e.g. [14] 1 も 2 は 3 の 4 と) without a sentence, output each as an "mcq" with "question": "(14)" and its exact printed "options".
    - For sentence-ordering questions with blanks and a star (e.g., "＿ ＿ ★ ＿"), preserve the blanks and ★ symbol inside the "question" string.
    - SKIP audio-only or picture-only listening questions (such as JLPT ちょうかい / Listening sections where questions/choices require an audio track or illustrations without printed text). Return [] if the pages only contain audio/picture-only listening items.
 9. CONSISTENT ANSWER DEFAULT (NO GUESSING):
@@ -159,6 +146,7 @@ CRITICAL PARSING RULES:
    - Example:
      {"type": "header", "q_num": 0, "text": "もんだい1 ______ の ことばは ひらがなで どう かきますか。1・2・3・4 から いちばん いいものを ひとつ えらんで ください。"}
      {"type": "mcq", "q_num": 1, "question": "いま <u>店の</u> まえにいます。", "options": ["いえ", "えき", "みせ", "へや"], "correctAnswerIndex": 0}
+     {"type": "mcq", "q_num": 19, "question": "<u>けさ、はやしさんに あいました。</u>", "options": ["きのうの あさ、はやしさんに あいました。", "きょうの ひる、はやしさんに あいました。"], "correctAnswerIndex": 0}
 
 CRITICAL EXAMPLES:
 

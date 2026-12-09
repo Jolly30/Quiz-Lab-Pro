@@ -5,6 +5,10 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
+  if (!supabaseAdmin) {
+    return res.status(503).json({ error: 'Auth storage is not configured' });
+  }
+
   const token = req.headers['x-session-token'];
   if (!token) {
     return res.status(401).json({ error: 'No session token provided' });

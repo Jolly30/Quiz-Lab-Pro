@@ -158,7 +158,7 @@ export async function openPdfForRendering(file) {
 /**
  * Render a range of PDF pages (1-indexed, inclusive) to base64 JPEG strings.
  */
-export async function renderPdfPageRange(pdf, startPage, endPage, { scale = 1.5, quality = 0.82, maxDimension = 1800 } = {}) {
+export async function renderPdfPageRange(pdf, startPage, endPage, { scale = 2.0, quality = 0.88, maxDimension = 2200 } = {}) {
   const images = [];
   for (let pageNum = startPage; pageNum <= endPage; pageNum++) {
     const page = await pdf.getPage(pageNum);

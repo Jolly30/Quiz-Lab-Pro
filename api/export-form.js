@@ -1,5 +1,22 @@
 /* global process */
+import { getUser } from './supabase-admin.js';
 export const maxDuration = 60;
+
+// --- Simple in-memory rate limiter (per-deployment, per-user/IP) ---
+const rateLimitMap = new Map();
+const RATE_LIMIT_WINDOW_MS = 60000; // 1 minute
+const RATE_LIMIT_MAX = 10;          // 10 exports per minute
+
+function checkRateLimit(key) {
+  const now = Date.now();
+  const entry = rateLimitMap.get(key);
+  if (!entry || now - entry.start > RATE_LIMIT_WINDOW_MS) {
+    rateLimitMap.set(key, { start: now, count: 1 });
+    return true;
+  }
+  entry.count++;
+  return entry.count <= RATE_LIMIT_MAX;
+}
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', process.env.ALLOWED_ORIGIN || '*');
@@ -24,6 +41,16 @@ export default async function handler(req, res) {
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  const user = await getUser(req);
+  if (!user || !user.user_id) {
+    return res.status(401).json({ error: 'Unauthorized: valid session required' });
+  }
+
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 'unknown';
+  if (!checkRateLimit(`${user.user_id}:${ip}`)) {
+    return res.status(429).json({ error: 'Too many export requests. Please wait a minute and try again.' });
   }
 
   const webhookUrl = process.env.GOOGLE_FORMS_WEBHOOK_URL;
@@ -81,12 +108,22 @@ export default async function handler(req, res) {
           answerText: formatForGoogleForm(q.answerText || '')
         };
       }
-      const options = (q.options || []).map((opt) => formatForGoogleForm(String(opt || ''))).filter(Boolean);
+      const rawFormatted = (q.options || []).map((opt) => formatForGoogleForm(String(opt || '')));
+      const origCorrectIdx = Number.isInteger(q.correctAnswerIndex) ? q.correctAnswerIndex : 0;
+      const options = [];
+      let remappedCorrectIdx = 0;
+      rawFormatted.forEach((opt, idx) => {
+        if (!opt) return;
+        if (idx === origCorrectIdx) {
+          remappedCorrectIdx = options.length;
+        }
+        options.push(opt);
+      });
       return {
         type: type === 'tf' ? 'tf' : 'mcq',
         question: formatForGoogleForm(q.question || ''),
         options: options.length > 0 ? options : ['Option 1'],
-        correctAnswerIndex: Number.isInteger(q.correctAnswerIndex) ? q.correctAnswerIndex : 0
+        correctAnswerIndex: options.length > 0 ? remappedCorrectIdx : 0
       };
     });
 
